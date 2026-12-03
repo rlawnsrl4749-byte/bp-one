@@ -29805,7 +29805,7 @@ function hrv1EnsureStyle(){
 function hrv1StatusClass(value){
   const parsed=hrv1ParseCell(value);
   if(parsed.empty)return '';
-  if(!parsed.known)return 'hrv2-bad';
+  if(!parsed.known)return 'hrv2-st-기타';
   if(!parsed.status&&(parsed.hours<0||parsed.hours>16))return 'hrv2-bad';
   return parsed.status?`hrv2-st-${parsed.status}`:'';
 }

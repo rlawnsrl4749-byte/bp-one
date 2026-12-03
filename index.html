@@ -29727,35 +29727,142 @@ async function hrv1FetchServerConfig(companyCode){
 function hrv1HasHistory(model,code){
   return Object.values(model.monthly||{}).some(month=>month&&month[code]&&HRV1_TYPES.some(type=>Object.keys(month[code][type]||{}).length));
 }
-function hrv1Validate(model){
-  const errors=[],warnings=[],seen=new Map();
-  (model.employees||[]).forEach((employee,index)=>{
-    const code=String(employee.code||'').trim(),name=String(employee.name||'').trim(),label=`${index+1}번 ${name||'(이름 없음)'}${code?` [${code}]`:''}`;
-    if(!code)errors.push(`${label}: 사번이 비어 있습니다.`);
-    else if(seen.has(code))errors.push(`${label}: 사번이 ${seen.get(code)}와 중복됩니다.`);
-    else seen.set(code,label);
-    [['join','입사일'],['exit','퇴사일']].forEach(([key,title])=>{if(employee[key]&&!hrv1ValidDate(employee[key]))errors.push(`${label}: ${title} '${employee[key]}' 형식이 잘못되었습니다. (예: 2026-03-09)`);});
-    if(hrv1ValidDate(employee.join)&&hrv1ValidDate(employee.exit)&&employee.exit<employee.join)errors.push(`${label}: 퇴사일이 입사일보다 빠릅니다.`);
-    if(employee.status==='퇴사'&&!employee.exit)warnings.push(`${label}: 퇴사 상태인데 퇴사일이 없습니다. (모든 달 근무입력에서 제외됩니다)`);
-    if(!name||name==='신규 직원')warnings.push(`${label}: 이름을 입력해주세요.`);
-  });
-  return{errors,warnings};
-}
 function hrv1Exclude(model,month,code){
   if(!model.rosterExcluded[month])model.rosterExcluded[month]=[];
   if(!model.rosterExcluded[month].includes(code))model.rosterExcluded[month].push(code);
-  hrv1Dirty=true;
+  hrv1MarkDirty();
 }
 function hrv1Unexclude(model,month,code){
   model.rosterExcluded[month]=(model.rosterExcluded[month]||[]).filter(item=>item!==code);
+  hrv1MarkDirty();
+}
+function hrv1MarkDirty(){
   hrv1Dirty=true;
+  const badge=document.getElementById('hrv1DirtyBadge');
+  if(badge)badge.hidden=false;
 }
 if(!window.__hrv1DirtyWatch){
   window.__hrv1DirtyWatch=true;
-  document.addEventListener('input',event=>{const target=event.target;if(target&&target.closest&&target.closest('[data-hr-hour],[data-hr-wage],[data-hr-rate],[data-hr-employee]'))hrv1Dirty=true;},true);
-  document.addEventListener('click',event=>{const target=event.target;if(target&&target.closest&&target.closest('[data-hr-delete],#hrv1AddEmployee.btn'))hrv1Dirty=true;},true);
+  document.addEventListener('input',event=>{const target=event.target;if(target&&target.closest&&target.closest('[data-hr-hour],[data-hr-wage],[data-hr-rate],[data-hr-employee],[data-hr-paid],#hrv1DispatchPaid,#hrv1MinWage'))hrv1MarkDirty();},true);
+  document.addEventListener('click',event=>{const target=event.target;if(target&&target.closest&&target.closest('[data-hr-delete],[data-hr-exit],#hrv1AddEmployee.btn'))hrv1MarkDirty();},true);
   window.addEventListener('beforeunload',event=>{if(hrv1Dirty){event.preventDefault();event.returnValue='';}});
 }
+/* ---- 근태 구분 (v2) ---- */
+const HRV1_STATUSES=[
+  {name:'휴무',key:'휴',bg:'#eceff3',fg:'#4a5868'},{name:'결근',key:'결',bg:'#fde2e2',fg:'#b42318'},
+  {name:'파견',key:'파',bg:'#dcf3e6',fg:'#1d6b3a'},{name:'연차',key:'연',bg:'#dbeafe',fg:'#1d4ed8'},
+  {name:'반차',key:'반',bg:'#e5efff',fg:'#1e40af'},{name:'병가',key:'병',bg:'#efe4fb',fg:'#6b2fa8'},
+  {name:'경조',key:'경',bg:'#f3e8ff',fg:'#7e22ce'},{name:'지각',key:'지',bg:'#ffedd5',fg:'#b45309'},
+  {name:'조퇴',key:'조',bg:'#fff1e0',fg:'#a14a00'},{name:'기타',key:'기',bg:'#f1f5f9',fg:'#334155'}
+];
+const HRV1_STATUS_BY_NAME=Object.fromEntries(HRV1_STATUSES.map(item=>[item.name,item]));
+const HRV1_STATUS_BY_KEY=Object.fromEntries(HRV1_STATUSES.map(item=>[item.key,item]));
+const HRV1_PAID_DEFAULTS={연차:8,반차:4,병가:0,경조:0};
+function hrv1ParseCell(value){
+  if(value===undefined||value===null||value==='')return{empty:true,status:'',hours:0,known:true};
+  if(typeof value==='number')return{status:'',hours:value,known:true};
+  const text=String(value).trim();
+  if(/^-?\d+(?:\.\d+)?$/.test(text))return{status:'',hours:Number(text),known:true};
+  const match=text.match(/^([^\d\s.]+)\s*(\d+(?:\.\d+)?)?$/);
+  if(match){
+    const word=match[1],item=HRV1_STATUS_BY_NAME[word]||(word.length===1&&HRV1_STATUS_BY_KEY[word])||null;
+    if(item)return{status:item.name,hours:Number(match[2]||0),known:true};
+  }
+  return{status:'기타',hours:0,known:false,raw:text};
+}
+function hrv1NormalizeCell(text){
+  const value=String(text||'').trim();
+  if(value==='')return '';
+  const parsed=hrv1ParseCell(value);
+  if(!parsed.known)return value;
+  if(!parsed.status)return parsed.hours;
+  return parsed.hours?`${parsed.status} ${parsed.hours}`:parsed.status;
+}
+function hrv1CellHours(value){return hrv1ParseCell(value).hours||0;}
+function hrv1CellStatus(value){return hrv1ParseCell(value).status||'';}
+function hrv1EnsureStyle(){
+  if(document.getElementById('hrv2-style'))return;
+  const style=document.createElement('style');
+  style.id='hrv2-style';
+  style.textContent=`
+  .hrv2-legend{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:2px 0 10px;font-size:12px}
+  .hrv2-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-weight:800;font-size:12px}
+  .hrv2-chip kbd{font-family:inherit;background:#fff;border-radius:4px;padding:0 4px;font-size:11px;color:#102d4d}
+  .hrv2-dirty{background:#e8590c;color:#fff;font-size:12px;font-weight:800;padding:6px 12px;border-radius:999px;align-self:center}
+  .hrv2-closed{display:inline-flex;align-items:center;gap:8px;padding:0 12px;height:38px;border-radius:8px;font-size:13px;font-weight:800}
+  .hrv2-closed.open{background:#effaf3;border:1px solid #9fd6b2;color:#1d6b3a}
+  .hrv2-closed.locked{background:#fff1f0;border:1px solid #f3b4ae;color:#b42318}
+  .hrv1-attendance input.hrv2-bad{background:#fde2e2!important;color:#b42318!important;font-weight:800}
+  .hrv1-attendance tr.hrv2-daily td{background:#f2f6fb;font-size:11px;font-weight:800;text-align:center;line-height:1.35}
+  .hrv1-attendance td.hrv2-summary{font-size:12px;font-weight:700;color:#36506b;white-space:nowrap;text-align:left}
+  .hrv2-warn{background:#fff8eb;border:1px solid #f3c87a;border-radius:12px;padding:10px 14px;font-size:13px;color:#6b4a00;margin-bottom:12px}
+  .hrv2-inactive td{opacity:.6}
+  .hrv2-paid-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;align-items:end}
+  ${HRV1_STATUSES.map(item=>`.hrv1-attendance input.hrv2-st-${item.name}{background:${item.bg}!important;color:${item.fg}!important;font-weight:800}`).join('\n')}
+  `;
+  document.head.appendChild(style);
+}
+function hrv1StatusClass(value){
+  const parsed=hrv1ParseCell(value);
+  if(parsed.empty)return '';
+  if(!parsed.known)return 'hrv2-bad';
+  if(!parsed.status&&(parsed.hours<0||parsed.hours>16))return 'hrv2-bad';
+  return parsed.status?`hrv2-st-${parsed.status}`:'';
+}
+function hrv1IsClosed(model,month){return !!(model.closedMonths&&model.closedMonths[month]);}
+function hrv1DateEligible(employee,month){
+  const meta=hrv1MonthMeta(month),end=`${month}-${String(meta.days).padStart(2,'0')}`,start=`${month}-01`;
+  const join=hrv1ValidDate(employee.join)?employee.join:'',exit=hrv1ValidDate(employee.exit)?employee.exit:'';
+  if(join&&join>end)return false;
+  if(exit)return exit>=start;
+  return employee.status!=='퇴사';
+}
+function hrv1MonthHasData(model,month,code){
+  const record=model.monthly&&model.monthly[month]&&model.monthly[month][code];
+  return !!record&&HRV1_TYPES.some(type=>Object.values(record[type]||{}).some(value=>value!==''&&value!==null&&value!==undefined));
+}
+function hrv1WorkingOn(employee,date){
+  const join=hrv1ValidDate(employee.join)?employee.join:'',exit=hrv1ValidDate(employee.exit)?employee.exit:'';
+  return (!join||join<=date)&&(!exit||exit>=date);
+}
+/* 한 직원·한 달 기록의 시간·근태 집계 */
+function hrv1RecordStats(model,record){
+  const paidHours=Object.assign({},HRV1_PAID_DEFAULTS,model.paidHours||{});
+  const out={statusDays:{},paidLeaveHours:0,dispatchBase:0,dispatchSpecial:0};
+  ['기본','특근'].forEach(type=>Object.values(record[type]||{}).forEach(value=>{
+    const parsed=hrv1ParseCell(value);
+    if(!parsed.status)return;
+    out.statusDays[parsed.status]=(out.statusDays[parsed.status]||0)+1;
+    out.paidLeaveHours+=Number(paidHours[parsed.status])||0;
+    if(parsed.status==='파견'){if(type==='기본')out.dispatchBase+=parsed.hours;else out.dispatchSpecial+=parsed.hours;}
+  }));
+  return Object.assign(out,hrv1CalculatedTotals(record));
+}
+function hrv1StatusSummary(statusDays){
+  return HRV1_STATUSES.filter(item=>statusDays[item.name]).map(item=>`${item.key}${statusDays[item.name]}`).join(' ');
+}
+/* 시급 이력: 적용 시작월 기준 */
+function hrv1WageFor(model,code,month){
+  const list=(model.wageHistory&&model.wageHistory[code])||[];
+  let found=null;
+  list.forEach(entry=>{if(entry.from<=month&&(!found||entry.from>=found.from))found=entry;});
+  return found||model.wages[code]||{hourly:0,meal:0,transport:0,position:0,other:0,from:''};
+}
+function hrv1SetWage(model,code,month,key,value){
+  if(!model.wageHistory[code])model.wageHistory[code]=[];
+  const list=model.wageHistory[code];
+  let entry=list.find(item=>item.from===month);
+  if(!entry){
+    const base=hrv1WageFor(model,code,month);
+    entry={from:month,hourly:Number(base.hourly)||0,meal:Number(base.meal)||0,transport:Number(base.transport)||0,position:Number(base.position)||0,other:Number(base.other)||0};
+    list.push(entry);
+    list.sort((a,b)=>a.from<b.from?-1:1);
+  }
+  entry[key]=value;
+  const latest=list[list.length-1];
+  model.wages[code]={hourly:latest.hourly,meal:latest.meal,transport:latest.transport,position:latest.position,other:latest.other};
+}
+function hrv1PrevMonth(month){const[y,m]=month.split('-').map(Number);const d=new Date(y,m-2,1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
 function hrv1EmptyRecord(){return Object.fromEntries(HRV1_TYPES.map(type=>[type,{}]));}
 function hrv1SeedModel(){
   const employees=[
@@ -29806,16 +29913,30 @@ function hrv1Model(cfg){
   if(!model.wages||typeof model.wages!=='object')model.wages={};
   if(!model.rates||typeof model.rates!=='object')model.rates={over:1.5,night:.5,special:1.5,specialOver:2};
   if(!model.holidays||typeof model.holidays!=='object')model.holidays={};
+  if(!model.paidHours||typeof model.paidHours!=='object')model.paidHours=Object.assign({},HRV1_PAID_DEFAULTS);
+  if(typeof model.dispatchPaid!=='boolean')model.dispatchPaid=true;
+  if(!(Number(model.minWage)>=0))model.minWage=0;
+  if(!model.closedMonths||typeof model.closedMonths!=='object')model.closedMonths={};
+  if(!model.v2From)model.v2From='2026-12';
+  model.employees.forEach(employee=>{
+    if(employee.active!=='미사용')employee.active='사용';
+    if(typeof employee.memo!=='string')employee.memo='';
+  });
   if(!model.rosterExcluded||typeof model.rosterExcluded!=='object'){
     model.rosterExcluded={};
     const currentMonth=todayStr().slice(0,7);
     Object.entries(model.rosters).forEach(([month,codes])=>{
       if(!Array.isArray(codes)||month>=currentMonth)return;
       const kept=new Set(codes);
-      model.rosterExcluded[month]=model.employees.filter(employee=>hrv1Eligible(employee,month)&&!kept.has(employee.code)).map(employee=>employee.code);
+      model.rosterExcluded[month]=model.employees.filter(employee=>hrv1DateEligible(employee,month)&&!kept.has(employee.code)).map(employee=>employee.code);
     });
   }
   model.employees.forEach(employee=>{if(!model.wages[employee.code])model.wages[employee.code]={hourly:0,meal:0,transport:0,position:0,other:0};});
+  if(!model.wageHistory||typeof model.wageHistory!=='object'){
+    model.wageHistory={};
+    Object.entries(model.wages).forEach(([code,wage])=>{model.wageHistory[code]=[{from:'2000-01',hourly:Number(wage.hourly)||0,meal:Number(wage.meal)||0,transport:Number(wage.transport)||0,position:Number(wage.position)||0,other:Number(wage.other)||0}];});
+  }
+  model.employees.forEach(employee=>{if(!model.wageHistory[employee.code]){const wage=model.wages[employee.code];model.wageHistory[employee.code]=[{from:'2000-01',hourly:Number(wage.hourly)||0,meal:Number(wage.meal)||0,transport:Number(wage.transport)||0,position:Number(wage.position)||0,other:Number(wage.other)||0}];}});
   Object.entries(model.monthly).forEach(([month,employees])=>Object.values(employees||{}).forEach(record=>{
     HRV1_TYPES.forEach(type=>{if(!record[type])record[type]={};});
     Object.keys(record.기본).forEach(day=>{
@@ -29828,6 +29949,69 @@ function hrv1Model(cfg){
     });
   }));
   return model;
+}
+function hrv1Validate(model){
+  const errors=[],warnings=[],seen=new Map();
+  (model.employees||[]).forEach((employee,index)=>{
+    const code=String(employee.code||'').trim(),name=String(employee.name||'').trim(),label=`${index+1}번 ${name||'(이름 없음)'}${code?` [${code}]`:''}`;
+    if(!code)errors.push(`${label}: 사번이 비어 있습니다.`);
+    else if(seen.has(code))errors.push(`${label}: 사번이 ${seen.get(code)}와 중복됩니다.`);
+    else seen.set(code,label);
+    [['join','입사일'],['exit','퇴사일']].forEach(([key,title])=>{if(employee[key]&&!hrv1ValidDate(employee[key]))errors.push(`${label}: ${title} '${employee[key]}' 형식이 잘못되었습니다. (예: 2026-03-09)`);});
+    if(hrv1ValidDate(employee.join)&&hrv1ValidDate(employee.exit)&&employee.exit<employee.join)errors.push(`${label}: 퇴사일이 입사일보다 빠릅니다.`);
+    if(employee.active==='미사용')return;
+    if(employee.status==='퇴사'&&!employee.exit)warnings.push(`${label}: 퇴사 상태인데 퇴사일이 없습니다. (모든 달 근무입력에서 제외됩니다)`);
+    if(!name||name==='신규 직원')warnings.push(`${label}: 이름을 입력하거나, 실제 직원이 아니면 사용여부를 '미사용'으로 바꿔주세요.`);
+  });
+  return{errors,warnings};
+}
+function hrv1Eligible(employee,month){
+  return employee.active!=='미사용'&&hrv1DateEligible(employee,month);
+}
+function hrv1Roster(model,month){
+  if(!model.rosterExcluded||typeof model.rosterExcluded!=='object')model.rosterExcluded={};
+  const excluded=new Set(model.rosterExcluded[month]||[]);
+  model.rosters[month]=model.employees.filter(employee=>hrv1DateEligible(employee,month)&&!excluded.has(employee.code)&&(employee.active!=='미사용'||hrv1MonthHasData(model,month,employee.code))).map(employee=>employee.code);
+  return model.rosters[month];
+}
+function hrv1Sum(map){return Object.values(map||{}).reduce((sum,value)=>sum+hrv1CellHours(value),0);}
+function hrv1CalculatedTotals(record){
+  const rawBase=hrv1Sum(record.기본),shortLeave=hrv1Sum(record['조퇴/외출/지각']),base=Math.max(0,rawBase-shortLeave),over=hrv1Sum(record.연장),night=hrv1Sum(record.심야),special=hrv1Sum(record.특근),specialOver=hrv1Sum(record.특근잔업);
+  return{rawBase,base,over,night,special,specialOver,shortLeave,grand:base+over+night+special+specialOver};
+}
+function hrv1ExportAttendanceExcel(model,month,list){
+  if(typeof XLSX==='undefined'){toast('⚠️ 엑셀 저장 모듈을 불러오지 못했습니다.');return;}
+  const meta=hrv1MonthMeta(month),dayHeaders=Array.from({length:meta.days},(_,index)=>`${index+1}일(${meta.weekday(index+1)})`);
+  const detailRows=[['No.','사번','성명','입사일','근무구분',...dayHeaders,'구분합계']];
+  const summaryRows=[['No.','사번','성명','기본합계','연장합계','심야합계','특근합계','특근잔업합계','조퇴·외출·지각합계','총합계']];
+  const statusRows=[['No.','사번','성명',...HRV1_STATUSES.map(item=>item.name),'유급휴가(H)']];
+  list.forEach((employee,index)=>{
+    const record=hrv1Record(model,month,employee.code);
+    const calculated=hrv1CalculatedTotals(record),stats=hrv1RecordStats(model,record);
+    HRV1_TYPES.forEach((type,typeIndex)=>detailRows.push([
+      typeIndex===0?index+1:'',typeIndex===0?employee.code:'',typeIndex===0?employee.name:'',typeIndex===0?employee.join||'':'',
+      type,...Array.from({length:meta.days},(_,dayIndex)=>record[type][dayIndex+1]??''),type==='기본'?calculated.base:hrv1Sum(record[type])
+    ]));
+    summaryRows.push([index+1,employee.code,employee.name,calculated.base,calculated.over,calculated.night,calculated.special,calculated.specialOver,calculated.shortLeave,calculated.grand]);
+    statusRows.push([index+1,employee.code,employee.name,...HRV1_STATUSES.map(item=>stats.statusDays[item.name]||''),stats.paidLeaveHours||'']);
+  });
+  const holidayRows=[['일자','요일','공휴일'],...Array.from({length:meta.days},(_,index)=>{
+    const day=index+1,date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date);
+    return holiday?[date,meta.weekday(day),holiday]:null;
+  }).filter(Boolean)];
+  try{
+    const workbook=XLSX.utils.book_new(),detailSheet=XLSX.utils.aoa_to_sheet(detailRows),summarySheet=XLSX.utils.aoa_to_sheet(summaryRows),statusSheet=XLSX.utils.aoa_to_sheet(statusRows),holidaySheet=XLSX.utils.aoa_to_sheet(holidayRows);
+    detailSheet['!cols']=[{wch:6},{wch:11},{wch:12},{wch:12},{wch:14},...Array.from({length:meta.days},()=>({wch:7})),{wch:11}];
+    summarySheet['!cols']=[{wch:6},{wch:11},{wch:12},...Array.from({length:7},()=>({wch:13}))];
+    statusSheet['!cols']=[{wch:6},{wch:11},{wch:12},...HRV1_STATUSES.map(()=>({wch:7})),{wch:12}];
+    holidaySheet['!cols']=[{wch:13},{wch:8},{wch:22}];
+    XLSX.utils.book_append_sheet(workbook,detailSheet,'월간근무현황');
+    XLSX.utils.book_append_sheet(workbook,summarySheet,'직원별합계');
+    XLSX.utils.book_append_sheet(workbook,statusSheet,'근태현황');
+    XLSX.utils.book_append_sheet(workbook,holidaySheet,'공휴일');
+    XLSX.writeFile(workbook,normalizeCompanyFilename(`${companyFilePrefix()}_직원근무현황_${month}.xlsx`));
+    toast('직원 근무현황 엑셀 저장 완료');
+  }catch(error){toast('⚠️ 엑셀 저장 실패: '+(error&&error.message||error));}
 }
 function hrv1Holiday(model,date){
   return String(model.holidays&&model.holidays[date]||HRV1_2026_HOLIDAYS[date]||HRV1_FIXED_HOLIDAYS[date.slice(5)]||'');
@@ -29867,29 +30051,11 @@ function hrv1MonthMeta(month){
   const[year,value]=month.split('-').map(Number),days=new Date(year,value,0).getDate();
   return{year,month:value,days,dow:day=>new Date(year,value-1,day).getDay(),weekday:day=>['일','월','화','수','목','금','토'][new Date(year,value-1,day).getDay()]};
 }
-function hrv1Eligible(employee,month){
-  const meta=hrv1MonthMeta(month),end=`${month}-${String(meta.days).padStart(2,'0')}`,start=`${month}-01`;
-  const join=hrv1ValidDate(employee.join)?employee.join:'',exit=hrv1ValidDate(employee.exit)?employee.exit:'';
-  if(join&&join>end)return false;
-  if(exit)return exit>=start;
-  return employee.status!=='퇴사';
-}
-function hrv1Roster(model,month){
-  if(!model.rosterExcluded||typeof model.rosterExcluded!=='object')model.rosterExcluded={};
-  const excluded=new Set(model.rosterExcluded[month]||[]);
-  model.rosters[month]=model.employees.filter(employee=>hrv1Eligible(employee,month)&&!excluded.has(employee.code)).map(employee=>employee.code);
-  return model.rosters[month];
-}
 function hrv1Record(model,month,code){
   if(!model.monthly[month])model.monthly[month]={};
   if(!model.monthly[month][code])model.monthly[month][code]=hrv1EmptyRecord();
   HRV1_TYPES.forEach(type=>{if(!model.monthly[month][code][type])model.monthly[month][code][type]={};});
   return model.monthly[month][code];
-}
-function hrv1Sum(map){return Object.values(map||{}).reduce((sum,value)=>sum+(Number(value)||0),0);}
-function hrv1CalculatedTotals(record){
-  const rawBase=hrv1Sum(record.기본),shortLeave=hrv1Sum(record['조퇴/외출/지각']),base=Math.max(0,rawBase-shortLeave),over=hrv1Sum(record.연장),night=hrv1Sum(record.심야),special=hrv1Sum(record.특근),specialOver=hrv1Sum(record.특근잔업);
-  return{rawBase,base,over,night,special,specialOver,shortLeave,grand:base+over+night+special+specialOver};
 }
 function hrv1Tabs(active){
   const permissions=currentUser&&currentUser.perms||{},admin=isAdminUser();
@@ -29968,36 +30134,6 @@ async function hrv1Save(cfg,model,message){
     return false;
   }
 }
-function hrv1ExportAttendanceExcel(model,month,list){
-  if(typeof XLSX==='undefined'){toast('⚠️ 엑셀 저장 모듈을 불러오지 못했습니다.');return;}
-  const meta=hrv1MonthMeta(month),dayHeaders=Array.from({length:meta.days},(_,index)=>`${index+1}일(${meta.weekday(index+1)})`);
-  const detailRows=[['No.','사번','성명','입사일','근무구분',...dayHeaders,'구분합계']];
-  const summaryRows=[['No.','사번','성명','기본합계','연장합계','심야합계','특근합계','특근잔업합계','조퇴·외출·지각합계','총합계']];
-  list.forEach((employee,index)=>{
-    const record=hrv1Record(model,month,employee.code);
-    const calculated=hrv1CalculatedTotals(record);
-    HRV1_TYPES.forEach((type,typeIndex)=>detailRows.push([
-      typeIndex===0?index+1:'',typeIndex===0?employee.code:'',typeIndex===0?employee.name:'',typeIndex===0?employee.join||'':'',
-      type,...Array.from({length:meta.days},(_,dayIndex)=>record[type][dayIndex+1]??''),type==='기본'?calculated.base:hrv1Sum(record[type])
-    ]));
-    summaryRows.push([index+1,employee.code,employee.name,calculated.base,calculated.over,calculated.night,calculated.special,calculated.specialOver,calculated.shortLeave,calculated.grand]);
-  });
-  const holidayRows=[['일자','요일','공휴일'],...Array.from({length:meta.days},(_,index)=>{
-    const day=index+1,date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date);
-    return holiday?[date,meta.weekday(day),holiday]:null;
-  }).filter(Boolean)];
-  try{
-    const workbook=XLSX.utils.book_new(),detailSheet=XLSX.utils.aoa_to_sheet(detailRows),summarySheet=XLSX.utils.aoa_to_sheet(summaryRows),holidaySheet=XLSX.utils.aoa_to_sheet(holidayRows);
-    detailSheet['!cols']=[{wch:6},{wch:11},{wch:12},{wch:12},{wch:14},...Array.from({length:meta.days},()=>({wch:7})),{wch:11}];
-    summarySheet['!cols']=[{wch:6},{wch:11},{wch:12},...Array.from({length:7},()=>({wch:13}))];
-    holidaySheet['!cols']=[{wch:13},{wch:8},{wch:22}];
-    XLSX.utils.book_append_sheet(workbook,detailSheet,'월간근무현황');
-    XLSX.utils.book_append_sheet(workbook,summarySheet,'직원별합계');
-    XLSX.utils.book_append_sheet(workbook,holidaySheet,'공휴일');
-    XLSX.writeFile(workbook,normalizeCompanyFilename(`${companyFilePrefix()}_직원근무현황_${month}.xlsx`));
-    toast('직원 근무현황 엑셀 저장 완료');
-  }catch(error){toast('⚠️ 엑셀 저장 실패: '+(error&&error.message||error));}
-}
 function hrv1PrintAttendance(model,month,list){
   const meta=hrv1MonthMeta(month),company=activeCompanyUi(),printedAt=new Date().toLocaleString('ko-KR');
   const dayHeads=Array.from({length:meta.days},(_,index)=>{const day=index+1,date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date),dow=meta.weekday(day);return`<th class="${holiday?'holiday':dow==='토'?'sat':dow==='일'?'sun':''}" title="${maintEsc(holiday)}"><b>${day}</b><small>${dow}</small>${holiday?`<em>${maintEsc(holiday)}</em>`:''}</th>`;}).join('');
@@ -30014,34 +30150,103 @@ function hrv1PrintAttendance(model,month,list){
   popup.document.close();
 }
 async function renderHrAttendanceV1(main){
+  hrv1EnsureStyle();
   const cfg=await hrv1LoadConfig(),model=hrv1Model(cfg);
-  state.hrMonth=state.hrMonth||todayStr().slice(0,7);state.hrSearch=state.hrSearch||'';state.hrExpanded=state.hrExpanded||[];
-  const month=state.hrMonth,meta=hrv1MonthMeta(month),roster=hrv1Roster(model,month),expanded=new Set(state.hrExpanded);
-  const list=model.employees.filter(employee=>roster.includes(employee.code)&&(!state.hrSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrSearch.toLowerCase())));
-  const totals={base:0,over:0,night:0,special:0,specialOver:0,shortLeave:0,grand:0};
-  list.forEach(employee=>{const calculated=hrv1CalculatedTotals(hrv1Record(model,month,employee.code));totals.base+=calculated.base;totals.over+=calculated.over;totals.night+=calculated.night;totals.special+=calculated.special;totals.specialOver+=calculated.specialOver;totals.shortLeave+=calculated.shortLeave;totals.grand+=calculated.grand;});
+  state.hrMonth=state.hrMonth||todayStr().slice(0,7);state.hrSearch=state.hrSearch||'';state.hrExpanded=state.hrExpanded||[];state.hrDept=state.hrDept||'';
+  const month=state.hrMonth,meta=hrv1MonthMeta(month),roster=hrv1Roster(model,month),expanded=new Set(state.hrExpanded),closed=hrv1IsClosed(model,month),admin=isAdminUser();
+  const depts=[...new Set(model.employees.map(employee=>employee.dept).filter(Boolean))];
+  const list=model.employees.filter(employee=>roster.includes(employee.code)&&(!state.hrDept||employee.dept===state.hrDept)&&(!state.hrSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrSearch.toLowerCase())));
+  const totals={base:0,over:0,night:0,special:0,specialOver:0,shortLeave:0,grand:0},statusTotals={},statusPeople={};
+  const daily=Array.from({length:meta.days},()=>({people:0,hours:0}));
+  list.forEach(employee=>{
+    const record=hrv1Record(model,month,employee.code),stats=hrv1RecordStats(model,record);
+    ['base','over','night','special','specialOver','shortLeave','grand'].forEach(key=>totals[key]+=stats[key]);
+    Object.entries(stats.statusDays).forEach(([name,count])=>{statusTotals[name]=(statusTotals[name]||0)+count;statusPeople[name]=(statusPeople[name]||0)+1;});
+    for(let day=1;day<=meta.days;day++){
+      const primary=hrv1CellHours(record.기본[day])+hrv1CellHours(record.특근[day]);
+      const extra=hrv1CellHours(record.연장[day])+hrv1CellHours(record.심야[day])+hrv1CellHours(record.특근잔업[day]);
+      if(primary>0)daily[day-1].people++;
+      daily[day-1].hours+=primary+extra;
+    }
+  });
+  const leaveDays=(statusTotals.연차||0)+(statusTotals.반차||0)*0.5;
   const heads=Array.from({length:meta.days},(_,index)=>{const day=index+1,dow=meta.dow(day),weekend=dow===6?'sat':dow===0?'sun':'',date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date);return`<th class="hrv1-day-head ${weekend} ${holiday?'holiday':''}" title="${maintEsc(holiday)}"><strong>${day}일</strong><small>${meta.weekday(day)}</small>${holiday?`<em>${maintEsc(holiday)}</em>`:''}</th>`}).join('');
   let body='';
   list.forEach((employee,index)=>{
-    const record=hrv1Record(model,month,employee.code),{base,over,night,special,specialOver,shortLeave,grand}=hrv1CalculatedTotals(record);
-    const cells=Array.from({length:meta.days},(_,i)=>{const day=i+1,dow=meta.dow(day),date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date),specialDay=hrv1IsSpecialDay(model,date),primaryType=specialDay?'특근':'기본',value=record[primaryType][day]??'',notes=hrv1DayNotes(record,day,primaryType,specialDay);return`<td><div class="hrv1-day-cell ${dow===0||dow===6?'weekend':''} ${holiday?'holiday':''}" title="${maintEsc(holiday||(dow===6?'토요일':dow===0?'일요일':''))}${specialDay?' · 입력시간은 특근으로 자동 반영':''}"><input data-hr-hour="${employee.code}|${primaryType}|${day}" value="${maintEsc(value)}"><small>${notes}</small></div></td>`}).join('');
-    body+=`<tr><td class="hrv1-sticky hrv1-manage"><div class="hrv1-row-actions"><button data-hr-expand="${employee.code}" title="상세">${expanded.has(employee.code)?'−':'＋'}</button></div></td><td class="hrv1-sticky hrv1-no">${index+1}</td><td class="hrv1-sticky hrv1-name">${maintEsc(employee.name)}</td><td class="hrv1-join">${employee.join||'-'}</td>${cells}<td>${fmtNum(base,1)}</td><td>${fmtNum(over,1)}</td><td>${fmtNum(night,1)}</td><td>${fmtNum(special,1)}</td><td>${fmtNum(specialOver,1)}</td><td>${fmtNum(shortLeave,1)}</td><td><b>${fmtNum(grand,1)}</b></td><td class="hrv1-delete-cell"><button data-hr-remove="${employee.code}" class="hrv1-end-delete" title="이달 근무현황에서 제외">삭제</button></td></tr>`;
-    if(expanded.has(employee.code))HRV1_TYPES.slice(1).forEach(type=>{const detail=Array.from({length:meta.days},(_,i)=>{const day=i+1,date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date);return`<td class="${holiday?'hrv1-holiday-cell':''}" title="${maintEsc(holiday)}"><input data-hr-hour="${employee.code}|${type}|${day}" value="${maintEsc(record[type][day]??'')}"></td>`}).join('');body+=`<tr class="hrv1-detail-row"><td class="hrv1-sticky hrv1-manage"></td><td class="hrv1-sticky hrv1-no"></td><td class="hrv1-detail-label" colspan="2">${maintEsc(type)}</td>${detail}<td colspan="8">${fmtNum(hrv1Sum(record[type]),1)} H</td></tr>`;});
+    const record=hrv1Record(model,month,employee.code),stats=hrv1RecordStats(model,record),{base,over,night,special,specialOver,shortLeave,grand}=stats;
+    const cells=Array.from({length:meta.days},(_,i)=>{const day=i+1,dow=meta.dow(day),date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date),specialDay=hrv1IsSpecialDay(model,date),primaryType=specialDay?'특근':'기본',value=record[primaryType][day]??'',notes=hrv1DayNotes(record,day,primaryType,specialDay);return`<td><div class="hrv1-day-cell ${dow===0||dow===6?'weekend':''} ${holiday?'holiday':''}" title="${maintEsc(holiday||(dow===6?'토요일':dow===0?'일요일':''))}${specialDay?' · 입력시간은 특근으로 자동 반영':''} · 예: 8, 8+2.5(잔업), 연차, 반차 4, 파견 8"><input data-hr-hour="${employee.code}|${primaryType}|${day}" class="${hrv1StatusClass(value)}" value="${maintEsc(value)}"><small>${notes}</small></div></td>`}).join('');
+    const inactive=employee.active==='미사용';
+    body+=`<tr class="${inactive?'hrv2-inactive':''}"><td class="hrv1-sticky hrv1-manage"><div class="hrv1-row-actions"><button data-hr-expand="${employee.code}" title="상세">${expanded.has(employee.code)?'−':'＋'}</button></div></td><td class="hrv1-sticky hrv1-no">${index+1}</td><td class="hrv1-sticky hrv1-name" title="${maintEsc(employee.memo||'')}">${maintEsc(employee.name||'(이름 없음)')}${inactive?'<small style="display:block;font-size:10px;color:#8a5a00">미사용</small>':''}</td><td class="hrv1-join">${employee.join||'-'}</td>${cells}<td>${fmtNum(base,1)}</td><td>${fmtNum(over,1)}</td><td>${fmtNum(night,1)}</td><td>${fmtNum(special,1)}</td><td>${fmtNum(specialOver,1)}</td><td>${fmtNum(shortLeave,1)}</td><td><b>${fmtNum(grand,1)}</b></td><td class="hrv2-summary">${maintEsc(hrv1StatusSummary(stats.statusDays))}</td><td class="hrv1-delete-cell"><button data-hr-remove="${employee.code}" class="hrv1-end-delete" title="이달 근무현황에서 제외">삭제</button></td></tr>`;
+    if(expanded.has(employee.code))HRV1_TYPES.slice(1).forEach(type=>{const detail=Array.from({length:meta.days},(_,i)=>{const day=i+1,date=`${month}-${String(day).padStart(2,'0')}`,holiday=hrv1Holiday(model,date);return`<td class="${holiday?'hrv1-holiday-cell':''}" title="${maintEsc(holiday)}"><input data-hr-hour="${employee.code}|${type}|${day}" value="${maintEsc(record[type][day]??'')}"></td>`}).join('');body+=`<tr class="hrv1-detail-row"><td class="hrv1-sticky hrv1-manage"></td><td class="hrv1-sticky hrv1-no"></td><td class="hrv1-detail-label" colspan="2">${maintEsc(type)}</td>${detail}<td colspan="9">${fmtNum(hrv1Sum(record[type]),1)} H</td></tr>`;});
   });
+  if(list.length)body+=`<tr class="hrv2-daily"><td class="hrv1-sticky hrv1-manage"></td><td class="hrv1-sticky hrv1-no"></td><td class="hrv1-sticky hrv1-name">일별 합계</td><td class="hrv1-join">인원·시간</td>${daily.map(item=>`<td>${item.people}명<br><span style="color:#17618f">${fmtNum(item.hours,1)}h</span></td>`).join('')}<td colspan="9" style="text-align:left;padding-left:10px">출근 인원 = 그날 기본·특근 시간이 있는 직원 / 시간 = 모든 근무시간 합계</td></tr>`;
   const available=model.employees.filter(employee=>hrv1Eligible(employee,month)&&!roster.includes(employee.code));
-  main.innerHTML=`<div class="topbar"><div><h1>직원 근무현황</h1><div class="hint">직원 기본정보와 월별 기본·연장·심야·특근 시간을 독립적으로 관리합니다.</div></div><div class="actions"><button class="btn ghost" id="hrv1ExcelAttendance">엑셀 저장</button><button class="btn ghost" id="hrv1PrintAttendance">인쇄</button><button class="btn" id="hrv1SaveAttendance">근무현황 저장</button></div></div>${hrv1Tabs('직원근무현황')}
-  <div class="card"><div class="filter-toolbar hrv1-toolbar"><label>기준 월<input id="hrv1Month" type="month" value="${month}"></label><label>직원 검색<input id="hrv1Search" value="${maintEsc(state.hrSearch)}" placeholder="성명·사번"></label><button class="btn ghost" id="hrv1SearchBtn">조회</button><div class="hrv1-toolbar-spacer"></div><select id="hrv1AddEmployee"><option value="">이달 직원 선택</option>${available.map(employee=>`<option value="${employee.code}">${maintEsc(employee.name)} · ${employee.code}</option>`).join('')}</select><button class="btn ghost" id="hrv1AddBtn">＋ 이달 직원 추가</button></div></div>
-  <div class="hrv1-kpis"><div><span>조회 직원</span><b>${list.length}명</b><small>이달 근무현황</small></div><div><span>기본 근무시간</span><b>${fmtNum(totals.base,1)} H</b><small>조퇴 등 차감 후</small></div><div><span>연장 근무시간</span><b>${fmtNum(totals.over,1)} H</b><small>전체 합계</small></div><div><span>특근·특근잔업</span><b>${fmtNum(totals.special+totals.specialOver,1)} H</b><small>휴일 근무</small></div><div><span>총 근무시간</span><b>${fmtNum(totals.grand,1)} H</b><small>조퇴 등 제외</small></div></div>
-  <div class="card"><div class="section-head"><h2><span class="dot"></span>${meta.year}년 ${meta.month}월 근무시간 현황</h2><span class="hint">기본합계·총합계는 조퇴/외출/지각 차감 · 토·일·공휴일은 특근 자동 반영 · 방향키 이동</span></div><div class="mobile-scroll-hint">↔ 성명까지 고정되며, 입사일·날짜·시간 입력 영역만 좌우로 이동합니다.</div><div class="hrv1-top-scroll" aria-label="근무현황 상단 가로 스크롤"><div></div></div><div class="table-scroll hrv1-table-shell hrv1-attendance-shell"><table class="hrv1-attendance"><thead><tr><th class="hrv1-sticky hrv1-manage">상세</th><th class="hrv1-sticky hrv1-no">No.</th><th class="hrv1-sticky hrv1-name">성명</th><th class="hrv1-join">입사일</th>${heads}<th>기본합계</th><th>연장합계</th><th>심야합계</th><th>특근합계</th><th>특근잔업</th><th>조퇴 등</th><th>총합계</th><th>삭제</th></tr></thead><tbody>${body||'<tr><td colspan="44" class="empty-state">표시할 직원이 없습니다.</td></tr>'}</tbody></table></div></div>`;
+  const legend=HRV1_STATUSES.map(item=>`<span class="hrv2-chip" style="background:${item.bg};color:${item.fg}"><kbd>${item.key}</kbd>${item.name}</span>`).join('');
+  main.innerHTML=`<div class="topbar"><div><h1>직원 근무현황</h1><div class="hint">직원 기본정보와 월별 근무시간·근태를 함께 관리합니다.</div></div><div class="actions"><span id="hrv1DirtyBadge" class="hrv2-dirty" ${hrv1Dirty?'':'hidden'}>저장 안 된 변경 있음</span><button class="btn ghost" id="hrv1ExcelAttendance">엑셀 저장</button><button class="btn ghost" id="hrv1PrintAttendance">인쇄</button><button class="btn" id="hrv1SaveAttendance" ${closed?'disabled title="마감된 달입니다"':''}>근무현황 저장</button></div></div>${hrv1Tabs('직원근무현황')}
+  <div class="card"><div class="filter-toolbar hrv1-toolbar"><label>기준 월<input id="hrv1Month" type="month" value="${month}"></label><label>부서<select id="hrv1Dept"><option value="">전체</option>${depts.map(dept=>`<option ${state.hrDept===dept?'selected':''}>${maintEsc(dept)}</option>`).join('')}</select></label><label>직원 검색<input id="hrv1Search" value="${maintEsc(state.hrSearch)}" placeholder="성명·사번"></label><button class="btn ghost" id="hrv1SearchBtn">조회</button><div class="hrv1-toolbar-spacer"></div><button class="btn ghost" id="hrv1FillBtn" ${closed?'disabled':''} title="평일 빈칸에 직원별 표준시간을 채웁니다">⚡ 평일 기본시간 채우기</button><select id="hrv1AddEmployee" ${closed?'disabled':''}><option value="">이달 직원 선택</option>${available.map(employee=>`<option value="${employee.code}">${maintEsc(employee.name||'(이름 없음)')} · ${employee.code}</option>`).join('')}</select><button class="btn ghost" id="hrv1AddBtn" ${closed?'disabled':''}>＋ 이달 직원 추가</button><span class="hrv2-closed ${closed?'locked':'open'}">${closed?`🔒 ${meta.month}월 마감`:`● ${meta.month}월 열림`}${admin?` <button class="btn ghost" id="hrv1CloseBtn" style="height:30px;padding:0 10px">${closed?'마감 해제':'마감하기'}</button>`:''}</span></div></div>
+  <div class="hrv1-kpis"><div><span>조회 직원</span><b>${list.length}명</b><small>미사용·퇴사 제외</small></div><div><span>기본 근무시간</span><b>${fmtNum(totals.base,1)} H</b><small>조퇴 등 차감 후</small></div><div><span>연장·특근</span><b>${fmtNum(totals.over+totals.night+totals.special+totals.specialOver,1)} H</b><small>연장·심야·특근·특근잔업</small></div><div><span>결근</span><b>${fmtNum(statusTotals.결근||0,0)}일</b><small>${statusPeople.결근||0}명</small></div><div><span>연차·반차</span><b>${fmtNum(leaveDays,1)}일</b><small>파견 ${fmtNum(statusTotals.파견||0,0)}일 · ${statusPeople.파견||0}명</small></div><div><span>총 근무시간</span><b>${fmtNum(totals.grand,1)} H</b><small>조퇴 등 제외</small></div></div>
+  <div class="card"><div class="section-head"><h2><span class="dot"></span>${meta.year}년 ${meta.month}월 근무시간 현황</h2><span class="hint">숫자=시간 · 첫 글자만 입력해도 근태로 변환 · 8+2.5 = 기본 8 + 잔업 2.5 · 엑셀에서 복사해 Ctrl+V · 방향키 이동</span></div><div class="hrv2-legend"><b style="margin-right:4px">근태</b>${legend}<span style="color:#5b6f84">예: 반차 4, 파견 8, 지각 7 (구분 + 일한 시간)</span></div><div class="mobile-scroll-hint">↔ 성명까지 고정되며, 입사일·날짜·시간 입력 영역만 좌우로 이동합니다.</div><div class="hrv1-top-scroll" aria-label="근무현황 상단 가로 스크롤"><div></div></div><div class="table-scroll hrv1-table-shell hrv1-attendance-shell"><table class="hrv1-attendance"><thead><tr><th class="hrv1-sticky hrv1-manage">상세</th><th class="hrv1-sticky hrv1-no">No.</th><th class="hrv1-sticky hrv1-name">성명</th><th class="hrv1-join">입사일</th>${heads}<th>기본합계</th><th>연장합계</th><th>심야합계</th><th>특근합계</th><th>특근잔업</th><th>조퇴 등</th><th>총합계</th><th>근태 요약</th><th>삭제</th></tr></thead><tbody>${body||'<tr><td colspan="45" class="empty-state">표시할 직원이 없습니다.</td></tr>'}</tbody></table></div></div>`;
   hrv1WireTabs(main);
   document.getElementById('hrv1Month').onchange=event=>{state.hrMonth=event.target.value;state.hrExpanded=[];hrv1LastServerCheck=0;render();};
+  document.getElementById('hrv1Dept').onchange=event=>{state.hrDept=event.target.value;render();};
   document.getElementById('hrv1SearchBtn').onclick=()=>{state.hrSearch=document.getElementById('hrv1Search').value.trim();render();};
   document.getElementById('hrv1AddBtn').onclick=()=>{const code=document.getElementById('hrv1AddEmployee').value;if(!code){toast('추가할 직원을 선택해주세요.');return;}hrv1Unexclude(model,month,code);render();};
   main.querySelectorAll('[data-hr-expand]').forEach(button=>button.onclick=()=>{expanded.has(button.dataset.hrExpand)?expanded.delete(button.dataset.hrExpand):expanded.add(button.dataset.hrExpand);state.hrExpanded=[...expanded];render();});
-  main.querySelectorAll('[data-hr-remove]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrRemove);if(!employee||!confirm(`${employee.name} 직원을 ${month} 근무현황에서만 제외할까요?`))return;hrv1Exclude(model,month,employee.code);state.hrExpanded=state.hrExpanded.filter(code=>code!==employee.code);render();});
-  main.querySelectorAll('[data-hr-hour]').forEach(input=>input.oninput=()=>{const[code,type,day]=input.dataset.hrHour.split('|'),record=hrv1Record(model,month,code),value=input.value.trim();if(value==='')delete record[type][day];else record[type][day]=Number(value)||value;main.querySelectorAll('[data-hr-hour]').forEach(other=>{if(other!==input&&other.dataset.hrHour===input.dataset.hrHour)other.value=input.value;});});
+  main.querySelectorAll('[data-hr-remove]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrRemove);if(closed||!employee||!confirm(`${employee.name||employee.code} 직원을 ${month} 근무현황에서만 제외할까요?`))return;hrv1Exclude(model,month,employee.code);state.hrExpanded=state.hrExpanded.filter(code=>code!==employee.code);render();});
+  const setCell=(code,type,day,raw)=>{
+    const record=hrv1Record(model,month,code),value=String(raw??'').trim();
+    const plus=value.match(/^(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)$/);
+    if(plus&&(type==='기본'||type==='특근')){
+      record[type][day]=Number(plus[1]);
+      record[type==='기본'?'연장':'특근잔업'][day]=Number(plus[2]);
+      return 'split';
+    }
+    if(value===''){delete record[type][day];return 'ok';}
+    const normalized=hrv1NormalizeCell(value);
+    record[type][day]=normalized;
+    return hrv1ParseCell(normalized).known?'ok':'unknown';
+  };
+  main.querySelectorAll('[data-hr-hour]').forEach(input=>{
+    if(closed){input.readOnly=true;input.title='마감된 달입니다';}
+    input.oninput=()=>{if(closed)return;const[code,type,day]=input.dataset.hrHour.split('|'),record=hrv1Record(model,month,code),value=input.value.trim();if(value==='')delete record[type][day];else record[type][day]=Number(value)||value;hrv1MarkDirty();main.querySelectorAll('[data-hr-hour]').forEach(other=>{if(other!==input&&other.dataset.hrHour===input.dataset.hrHour)other.value=input.value;});};
+    input.onchange=()=>{
+      if(closed)return;
+      const[code,type,day]=input.dataset.hrHour.split('|'),result=setCell(code,type,day,input.value);
+      if(result==='split'){render();return;}
+      const record=hrv1Record(model,month,code),stored=record[type][day]??'';
+      input.value=stored;input.className=hrv1StatusClass(stored);
+      if(result==='unknown')toast(`⚠️ '${stored}'은(는) 근태 구분에 없습니다. 휴무·결근·파견·연차·반차·병가·경조·지각·조퇴·기타 중에서 입력하세요.`);
+    };
+    input.onpaste=event=>{
+      if(closed)return;
+      const text=(event.clipboardData||window.clipboardData).getData('text');
+      if(!text||!/[\t\n]/.test(text.trim()))return;
+      event.preventDefault();
+      const grid=text.replace(/\r/g,'').replace(/\n$/,'').split('\n').map(line=>line.split('\t'));
+      const rowsEls=[...main.querySelectorAll('.hrv1-attendance tbody tr')].map(row=>[...row.querySelectorAll('[data-hr-hour]')]).filter(inputs=>inputs.length);
+      const rowIndex=rowsEls.findIndex(inputs=>inputs.includes(input)),colIndex=rowsEls[rowIndex].indexOf(input);
+      let count=0;
+      grid.forEach((cells,r)=>{const target=rowsEls[rowIndex+r];if(!target)return;cells.forEach((cell,c)=>{const el=target[colIndex+c];if(!el)return;const[code,type,day]=el.dataset.hrHour.split('|');setCell(code,type,day,cell);count++;});});
+      hrv1MarkDirty();toast(`${count}칸을 붙여넣었습니다. 저장해야 반영됩니다.`);render();
+    };
+  });
   hrv1WireGridNavigation(main);
   hrv1WireHorizontalScroll(main);
+  document.getElementById('hrv1FillBtn').onclick=()=>{
+    if(closed)return;
+    let count=0;const plan=[];
+    list.forEach(employee=>{const record=hrv1Record(model,month,employee.code),hours=Number(employee.standard)||8;for(let day=1;day<=meta.days;day++){const date=`${month}-${String(day).padStart(2,'0')}`;if(hrv1IsSpecialDay(model,date)||!hrv1WorkingOn(employee,date))continue;if(record.기본[day]!==undefined&&record.기본[day]!=='')continue;plan.push([record,day,hours]);count++;}});
+    if(!count){toast('채울 빈칸이 없습니다.');return;}
+    if(!confirm(`조회 중인 ${list.length}명의 평일 빈칸 ${count}칸에 표준시간(보통 8시간)을 채울까요?\n이미 입력된 칸과 토·일·공휴일은 그대로 둡니다. 채운 뒤 휴무·결근 등만 고치고 저장하세요.`))return;
+    plan.forEach(([record,day,hours])=>{record.기본[day]=hours;});
+    hrv1MarkDirty();render();
+  };
+  const closeBtn=document.getElementById('hrv1CloseBtn');
+  if(closeBtn)closeBtn.onclick=async()=>{
+    if(closed){if(!confirm(`${month} 마감을 해제할까요? 해제하면 근무시간을 다시 수정할 수 있습니다.`))return;delete model.closedMonths[month];}
+    else{if(!confirm(`${month}을(를) 마감할까요?\n마감하면 근무입력을 수정할 수 없습니다. (관리자만 해제 가능)\n입력 중인 내용도 함께 저장됩니다.`))return;model.closedMonths[month]={by:currentUser&&(currentUser.username||currentUser.name)||'',at:new Date().toISOString()};}
+    await hrv1Save(cfg,model,closed?`${month} 마감을 해제했습니다.`:`${month}을(를) 마감했습니다.`);
+  };
   document.getElementById('hrv1ExcelAttendance').onclick=()=>hrv1ExportAttendanceExcel(model,month,list);
   document.getElementById('hrv1PrintAttendance').onclick=()=>hrv1PrintAttendance(model,month,list);
   document.getElementById('hrv1SaveAttendance').onclick=async()=>{const button=document.getElementById('hrv1SaveAttendance');button.disabled=true;button.textContent='저장 중...';const saved=await hrv1Save(cfg,model,`${month} 근무현황을 저장했습니다.`);if(!saved&&document.body.contains(button)){button.disabled=false;button.textContent='근무현황 저장';}};
@@ -30051,50 +30256,101 @@ function hrv1Hours(model,code,months){
   months.forEach(month=>{const record=model.monthly[month]&&model.monthly[month][code]||{};HRV1_TYPES.forEach(type=>totals[type]+=hrv1Sum(record[type]));});
   return totals;
 }
+/* 월별로 그달 시급을 적용해 합산. 근태 유급·파견 규칙은 model.v2From(2026-12) 이후 달부터 적용 */
 function hrv1CostRow(model,employee,months){
-  const wage=model.wages[employee.code]||(model.wages[employee.code]={hourly:0,meal:0,transport:0,position:0,other:0}),hours=hrv1Hours(model,employee.code,months),hourly=Number(wage.hourly)||0;
-  const allowanceMonths=months.filter(month=>hrv1Roster(model,month).includes(employee.code)).length;
-  const netBaseHours=Math.max(0,hours.기본-hours['조퇴/외출/지각']),base=netBaseHours*hourly,over=hours.연장*hourly*(Number(model.rates.over)||0),night=hours.심야*hourly*(Number(model.rates.night)||0),special=hours.특근*hourly*(Number(model.rates.special)||0),specialOver=hours.특근잔업*hourly*(Number(model.rates.specialOver)||0),deduction=hours['조퇴/외출/지각']*hourly;
-  const allowance=['meal','transport','position','other'].reduce((sum,key)=>sum+(Number(wage[key])||0),0)*allowanceMonths,hourlyTotal=base+over+night+special+specialOver;
-  return{wage,hours,netBaseHours,allowanceMonths,base,over,night,special,specialOver,deduction,allowance,hourlyTotal,total:hourlyTotal+allowance};
+  const code=employee.code,rates=model.rates,v2From=model.v2From||'2026-12';
+  const out={hours:Object.fromEntries(HRV1_TYPES.map(type=>[type,0])),netBaseHours:0,paidLeaveHours:0,allowanceMonths:0,base:0,over:0,night:0,special:0,specialOver:0,deduction:0,paidLeave:0,allowance:0};
+  months.forEach(month=>{
+    const record=model.monthly[month]&&model.monthly[month][code]||null;
+    const inRoster=hrv1Roster(model,month).includes(code);
+    if(!record&&!inRoster)return;
+    const wage=hrv1WageFor(model,code,month),hourly=Number(wage.hourly)||0;
+    if(record){
+      const rec=Object.fromEntries(HRV1_TYPES.map(type=>[type,record[type]||{}])),stats=hrv1RecordStats(model,rec),v2=month>=v2From;
+      HRV1_TYPES.forEach(type=>out.hours[type]+=hrv1Sum(rec[type]));
+      let baseHours=Math.max(0,stats.rawBase-stats.shortLeave),specialHours=stats.special;
+      if(v2&&model.dispatchPaid===false){baseHours=Math.max(0,baseHours-stats.dispatchBase);specialHours=Math.max(0,specialHours-stats.dispatchSpecial);}
+      out.netBaseHours+=baseHours;
+      out.base+=baseHours*hourly;
+      out.over+=stats.over*hourly*(Number(rates.over)||0);
+      out.night+=stats.night*hourly*(Number(rates.night)||0);
+      out.special+=specialHours*hourly*(Number(rates.special)||0);
+      out.specialOver+=stats.specialOver*hourly*(Number(rates.specialOver)||0);
+      out.deduction+=stats.shortLeave*hourly;
+      if(v2){out.paidLeaveHours+=stats.paidLeaveHours;out.paidLeave+=stats.paidLeaveHours*hourly;}
+    }
+    if(inRoster){out.allowanceMonths++;out.allowance+=['meal','transport','position','other'].reduce((sum,key)=>sum+(Number(wage[key])||0),0);}
+  });
+  out.hourlyTotal=out.base+out.over+out.night+out.special+out.specialOver+out.paidLeave;
+  out.total=out.hourlyTotal+out.allowance;
+  const lastMonth=months[months.length-1]||todayStr().slice(0,7);
+  out.wage=hrv1WageFor(model,code,lastMonth);
+  return out;
 }
 async function renderHrCostV1(main){
+  hrv1EnsureStyle();
   const cfg=await hrv1LoadConfig(),model=hrv1Model(cfg);state.hrCostMode=state.hrCostMode||'month';state.hrCostMonth=state.hrCostMonth||state.hrMonth||todayStr().slice(0,7);state.hrCostYear=state.hrCostYear||String(new Date().getFullYear());state.hrCostSearch=state.hrCostSearch||'';
-  const months=state.hrCostMode==='year'?Object.keys(model.monthly).filter(month=>month.startsWith(state.hrCostYear+'-')).sort():[state.hrCostMonth],label=state.hrCostMode==='year'?`${state.hrCostYear}년`:`${state.hrCostMonth.replace('-','년 ')}월`;
+  const monthMode=state.hrCostMode==='month';
+  const months=monthMode?[state.hrCostMonth]:Object.keys(model.monthly).filter(month=>month.startsWith(state.hrCostYear+'-')).sort(),label=monthMode?`${state.hrCostMonth.replace('-','년 ')}월`:`${state.hrCostYear}년`;
+  const closed=monthMode&&hrv1IsClosed(model,state.hrCostMonth),editable=monthMode&&!closed;
   const rosterCodes=new Set(months.flatMap(month=>hrv1Roster(model,month)));
-  const list=model.employees.filter(employee=>(state.hrCostMode==='month'?hrv1Roster(model,state.hrCostMonth).includes(employee.code):rosterCodes.has(employee.code))&&(!state.hrCostSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrCostSearch.toLowerCase())));
-  const rows=list.map(employee=>({employee,...hrv1CostRow(model,employee,months)}));let totalHours=0,hourlyTotal=0,allowanceTotal=0,grand=0;
-  rows.forEach(row=>{totalHours+=row.netBaseHours+row.hours.연장+row.hours.심야+row.hours.특근+row.hours.특근잔업;hourlyTotal+=row.hourlyTotal;allowanceTotal+=row.allowance;grand+=row.total;});
-  main.innerHTML=`<div class="topbar"><div><h1>인건비 계산</h1><div class="hint">근무현황과 직원별 시급·고정수당을 기준으로 월별·연도별 예상 인건비를 계산합니다.</div></div><div class="actions"><button class="btn" id="hrv1SaveCost">시급·수당 저장</button></div></div>${hrv1Tabs('인건비계산')}
-  <div class="card"><div class="filter-toolbar hrv1-toolbar"><label>조회 구분<select id="hrv1CostMode"><option value="month" ${state.hrCostMode==='month'?'selected':''}>월별 조회</option><option value="year" ${state.hrCostMode==='year'?'selected':''}>연도별 조회</option></select></label>${state.hrCostMode==='month'?`<label>조회 월<input id="hrv1CostPeriod" type="month" value="${state.hrCostMonth}"></label>`:`<label>조회 연도<select id="hrv1CostPeriod">${Array.from({length:6},(_,index)=>String(new Date().getFullYear()-index)).map(year=>`<option ${year===state.hrCostYear?'selected':''}>${year}</option>`).join('')}</select></label>`}<label>직원 검색<input id="hrv1CostSearch" value="${maintEsc(state.hrCostSearch)}" placeholder="성명·사번"></label><button class="btn ghost" id="hrv1CostSearchBtn">조회</button></div></div>
-  <div class="hrv1-kpis"><div><span>조회 직원</span><b>${list.length}명</b><small>${label}</small></div><div><span>총 근무시간</span><b>${fmtNum(totalHours,1)} H</b><small>입력시간 합계</small></div><div><span>시간급 계산액</span><b>${Math.round(hourlyTotal).toLocaleString()}원</b><small>가중치·차감 반영</small></div><div><span>고정·기타수당</span><b>${Math.round(allowanceTotal).toLocaleString()}원</b><small>월 수당 합계</small></div><div><span>예상 인건비</span><b>${Math.round(grand).toLocaleString()}원</b><small>급여 확정 전 예상치</small></div></div>
-  <div class="card"><div class="section-head"><h2><span class="dot"></span>시간구분별 계산 설정</h2><span class="hint">회사 기준에 맞게 배수를 조정하세요.</span></div><div class="hrv1-rate-grid">${[['over','연장 배수'],['night','심야 추가 배수'],['special','특근 배수'],['specialOver','특근잔업 배수']].map(([key,title])=>`<label>${title}<input data-hr-rate="${key}" type="number" step="0.1" min="0" value="${model.rates[key]}"></label>`).join('')}</div></div>
-  <div class="card"><div class="section-head"><h2><span class="dot"></span>${label} 직원별 인건비</h2><span class="hint">4대보험·세금·퇴직금 제외</span></div><div class="mobile-scroll-hint">↔ 표를 좌우로 밀어 계산액과 수당을 확인하세요.</div><div class="table-scroll hrv1-table-shell"><table class="hrv1-cost-table"><thead><tr><th>No.</th><th>성명</th><th>시급</th><th>기본H</th><th>연장H</th><th>심야H</th><th>특근H</th><th>특근잔업H</th><th>조퇴 등H</th><th>기본급</th><th>연장수당</th><th>심야수당</th><th>특근수당</th><th>특근잔업</th><th>식대(월)</th><th>교통비(월)</th><th>직책수당(월)</th><th>기타수당(월)</th><th>예상 합계</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td>${index+1}</td><td class="name"><b>${maintEsc(row.employee.name)}</b><small>${row.employee.code}</small></td><td><input data-hr-wage="${row.employee.code}|hourly" value="${(+row.wage.hourly||0).toLocaleString()}"></td><td>${fmtNum(row.netBaseHours,1)}</td><td>${fmtNum(row.hours.연장,1)}</td><td>${fmtNum(row.hours.심야,1)}</td><td>${fmtNum(row.hours.특근,1)}</td><td>${fmtNum(row.hours.특근잔업,1)}</td><td>${fmtNum(row.hours['조퇴/외출/지각'],1)}</td><td class="money">${Math.round(row.base).toLocaleString()}원</td><td class="money">${Math.round(row.over).toLocaleString()}원</td><td class="money">${Math.round(row.night).toLocaleString()}원</td><td class="money">${Math.round(row.special).toLocaleString()}원</td><td class="money">${Math.round(row.specialOver).toLocaleString()}원</td>${['meal','transport','position','other'].map(key=>`<td><input data-hr-wage="${row.employee.code}|${key}" value="${(+row.wage[key]||0).toLocaleString()}"></td>`).join('')}<td class="money total"><b>${Math.round(row.total).toLocaleString()}원</b>${state.hrCostMode==='year'?`<small>수당 ${row.allowanceMonths}개월</small>`:''}</td></tr>`).join('')||'<tr><td colspan="19" class="empty-state">조회할 근무현황이 없습니다.</td></tr>'}</tbody></table></div><div class="maint-card-note" style="margin-top:12px"><strong>계산 안내</strong>기본시간과 기본급은 조퇴/외출/지각 시간을 먼저 제외한 순근무시간 기준입니다. 연장·심야·특근·특근잔업은 설정배수를 적용합니다.</div></div>`;
+  const list=model.employees.filter(employee=>(monthMode?hrv1Roster(model,state.hrCostMonth).includes(employee.code):rosterCodes.has(employee.code))&&(!state.hrCostSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrCostSearch.toLowerCase())));
+  const prevMonth=monthMode?hrv1PrevMonth(state.hrCostMonth):'';
+  const rows=list.map(employee=>{const row=hrv1CostRow(model,employee,months);if(monthMode){const prev=hrv1CostRow(model,employee,[prevMonth]).total;row.prev=prev;}return Object.assign({employee},row);});
+  let totalHours=0,hourlyTotal=0,allowanceTotal=0,grand=0,prevGrand=0,paidLeaveHours=0;
+  rows.forEach(row=>{totalHours+=row.netBaseHours+row.hours.연장+row.hours.심야+row.hours.특근+row.hours.특근잔업;paidLeaveHours+=row.paidLeaveHours;hourlyTotal+=row.hourlyTotal;allowanceTotal+=row.allowance;grand+=row.total;prevGrand+=row.prev||0;});
+  const minWage=Number(model.minWage)||0;
+  const diffText=(now,prev)=>{if(!prev)return now?'신규':'-';const rate=(now-prev)/prev*100;return `${rate>0?'▲':rate<0?'▼':'—'} ${Math.abs(rate).toFixed(1)}%`;};
+  const paidKeys=['연차','반차','병가','경조'];
+  const since=entry=>entry&&entry.from&&entry.from!=='2000-01'?`${entry.from} ~`:'처음부터';
+  main.innerHTML=`<div class="topbar"><div><h1>인건비 계산</h1><div class="hint">근무시간·근태와 직원별 시급·고정수당으로 월별·연도별 예상 인건비를 계산합니다.</div></div><div class="actions"><span id="hrv1DirtyBadge" class="hrv2-dirty" ${hrv1Dirty?'':'hidden'}>저장 안 된 변경 있음</span><button class="btn" id="hrv1SaveCost">시급·수당 저장</button></div></div>${hrv1Tabs('인건비계산')}
+  <div class="card"><div class="filter-toolbar hrv1-toolbar"><label>조회 구분<select id="hrv1CostMode"><option value="month" ${monthMode?'selected':''}>월별 조회</option><option value="year" ${!monthMode?'selected':''}>연도별 조회</option></select></label>${monthMode?`<label>조회 월<input id="hrv1CostPeriod" type="month" value="${state.hrCostMonth}"></label>`:`<label>조회 연도<select id="hrv1CostPeriod">${Array.from({length:6},(_,index)=>String(new Date().getFullYear()-index)).map(year=>`<option ${year===state.hrCostYear?'selected':''}>${year}</option>`).join('')}</select></label>`}<label>직원 검색<input id="hrv1CostSearch" value="${maintEsc(state.hrCostSearch)}" placeholder="성명·사번"></label><button class="btn ghost" id="hrv1CostSearchBtn">조회</button><div class="hrv1-toolbar-spacer"></div>${closed?'<span class="hrv2-closed locked">🔒 마감된 달 · 시급 수정 불가</span>':''}</div></div>
+  <div class="hrv1-kpis"><div><span>조회 직원</span><b>${list.length}명</b><small>${label}</small></div><div><span>총 근무시간</span><b>${fmtNum(totalHours,1)} H</b><small>유급휴가 ${fmtNum(paidLeaveHours,1)} H 별도</small></div><div><span>시간급 계산액</span><b>${Math.round(hourlyTotal).toLocaleString()}원</b><small>배수·차감·유급휴가 반영</small></div><div><span>고정·기타수당</span><b>${Math.round(allowanceTotal).toLocaleString()}원</b><small>월 수당 합계</small></div><div><span>예상 인건비</span><b>${Math.round(grand).toLocaleString()}원</b><small>${monthMode?`전월 대비 ${diffText(grand,prevGrand)}`:'급여 확정 전 예상치'}</small></div></div>
+  <div class="card"><div class="section-head"><h2><span class="dot"></span>계산 설정</h2><span class="hint">회사 기준에 맞게 조정하세요. 근태 유급·파견 기준은 ${model.v2From||'2026-12'}월부터 적용됩니다.</span></div><div class="hrv1-rate-grid">${[['over','연장 배수'],['night','심야 추가 배수'],['special','특근 배수'],['specialOver','특근잔업 배수']].map(([key,title])=>`<label>${title}<input data-hr-rate="${key}" type="number" step="0.1" min="0" value="${model.rates[key]}"></label>`).join('')}</div>
+  <div class="hrv2-paid-grid" style="margin-top:12px">${paidKeys.map(key=>{const item=HRV1_STATUS_BY_NAME[key];return `<label>${`<span class="hrv2-chip" style="background:${item.bg};color:${item.fg}">${key}</span>`} 1일 유급시간<input data-hr-paid="${key}" type="number" step="0.5" min="0" value="${Number(model.paidHours[key])||0}"></label>`;}).join('')}<label>최저시급 경고 기준(원)<input id="hrv1MinWage" type="number" step="10" min="0" value="${minWage||''}" placeholder="미설정"></label><label style="flex-direction:row;align-items:center;gap:8px;font-weight:700"><input id="hrv1DispatchPaid" type="checkbox" ${model.dispatchPaid!==false?'checked':''} style="width:18px;height:18px">파견 근무시간을 인건비에 포함</label></div></div>
+  <div class="card"><div class="section-head"><h2><span class="dot"></span>${label} 직원별 인건비</h2><span class="hint">4대보험·세금·퇴직금·주휴수당 제외 · 시급은 적용 시작월 기준${monthMode?'':' · 연도별 조회에서는 시급 수정 불가'}</span></div><div class="mobile-scroll-hint">↔ 표를 좌우로 밀어 계산액과 수당을 확인하세요.</div><div class="table-scroll hrv1-table-shell"><table class="hrv1-cost-table"><thead><tr><th>No.</th><th>성명</th><th>시급</th><th>적용 시작</th><th>기본H</th><th>연장H</th><th>심야H</th><th>특근H</th><th>특근잔업H</th><th>조퇴 등H</th><th>유급휴가H</th><th>기본급</th><th>연장수당</th><th>심야수당</th><th>특근수당</th><th>특근잔업</th><th>유급휴가</th><th>식대(월)</th><th>교통비(월)</th><th>직책수당(월)</th><th>기타수당(월)</th><th>예상 합계</th>${monthMode?'<th>전월 대비</th>':''}</tr></thead><tbody>${rows.map((row,index)=>{const low=minWage&&(+row.wage.hourly||0)>0&&(+row.wage.hourly||0)<minWage;return `<tr><td>${index+1}</td><td class="name"><b>${maintEsc(row.employee.name||'(이름 없음)')}</b><small>${row.employee.code}</small></td><td><input data-hr-wage="${row.employee.code}|hourly" value="${(+row.wage.hourly||0).toLocaleString()}" ${editable?'':'disabled'} style="${low?'border:2px solid #e5484d;':''}">${low?'<small style="color:#b42318;font-weight:700">최저시급 미만</small>':''}</td><td><button class="btn ghost" data-hr-wage-history="${row.employee.code}" style="height:28px;padding:0 8px;font-size:12px">${since(row.wage)}</button></td><td>${fmtNum(row.netBaseHours,1)}</td><td>${fmtNum(row.hours.연장,1)}</td><td>${fmtNum(row.hours.심야,1)}</td><td>${fmtNum(row.hours.특근,1)}</td><td>${fmtNum(row.hours.특근잔업,1)}</td><td>${fmtNum(row.hours['조퇴/외출/지각'],1)}</td><td style="color:#1d4ed8;font-weight:700">${fmtNum(row.paidLeaveHours,1)}</td><td class="money">${Math.round(row.base).toLocaleString()}원</td><td class="money">${Math.round(row.over).toLocaleString()}원</td><td class="money">${Math.round(row.night).toLocaleString()}원</td><td class="money">${Math.round(row.special).toLocaleString()}원</td><td class="money">${Math.round(row.specialOver).toLocaleString()}원</td><td class="money" style="color:#1d4ed8">${Math.round(row.paidLeave).toLocaleString()}원</td>${['meal','transport','position','other'].map(key=>`<td><input data-hr-wage="${row.employee.code}|${key}" value="${(+row.wage[key]||0).toLocaleString()}" ${editable?'':'disabled'}></td>`).join('')}<td class="money total"><b>${Math.round(row.total).toLocaleString()}원</b>${!monthMode?`<small>수당 ${row.allowanceMonths}개월</small>`:''}</td>${monthMode?`<td style="font-weight:700;color:${(row.total-(row.prev||0))>0?'#b42318':'#1d4ed8'}">${diffText(row.total,row.prev||0)}</td>`:''}</tr>`;}).join('')||`<tr><td colspan="23" class="empty-state">조회할 근무현황이 없습니다.</td></tr>`}</tbody></table></div><div class="maint-card-note" style="margin-top:12px"><strong>계산 안내</strong>기본시간과 기본급은 조퇴/외출/지각 시간을 먼저 제외한 순근무시간 기준입니다. 연장·심야·특근·특근잔업은 설정배수를 적용합니다. 연차·반차 등 근태 유급시간과 파견 포함 여부는 ${model.v2From||'2026-12'}월 근무분부터 반영되며, 그 이전 달은 기존 방식 그대로 계산합니다. 시급을 바꾸면 조회한 달부터 적용되고 이전 달 인건비는 바뀌지 않습니다.</div></div>`;
   hrv1WireTabs(main);
   document.getElementById('hrv1CostMode').onchange=event=>{state.hrCostMode=event.target.value;render();};
   document.getElementById('hrv1CostPeriod').onchange=event=>{if(state.hrCostMode==='month')state.hrCostMonth=event.target.value;else state.hrCostYear=event.target.value;render();};
   document.getElementById('hrv1CostSearchBtn').onclick=()=>{state.hrCostSearch=document.getElementById('hrv1CostSearch').value.trim();render();};
   main.querySelectorAll('[data-hr-rate]').forEach(input=>input.oninput=()=>{model.rates[input.dataset.hrRate]=Number(input.value)||0;});
-  main.querySelectorAll('[data-hr-wage]').forEach(input=>input.oninput=()=>{const[code,key]=input.dataset.hrWage.split('|');model.wages[code][key]=Number(input.value.replace(/,/g,''))||0;});
-  document.getElementById('hrv1SaveCost').onclick=async()=>{const button=document.getElementById('hrv1SaveCost');button.disabled=true;button.textContent='저장 중...';const saved=await hrv1Save(cfg,model,'직원별 시급·수당과 계산배수를 저장했습니다.');if(!saved&&document.body.contains(button)){button.disabled=false;button.textContent='시급·수당 저장';}};
+  main.querySelectorAll('[data-hr-paid]').forEach(input=>input.oninput=()=>{model.paidHours[input.dataset.hrPaid]=Number(input.value)||0;});
+  document.getElementById('hrv1MinWage').oninput=event=>{model.minWage=Number(event.target.value)||0;};
+  document.getElementById('hrv1DispatchPaid').onchange=event=>{model.dispatchPaid=event.target.checked;hrv1MarkDirty();};
+  main.querySelectorAll('[data-hr-wage]').forEach(input=>input.oninput=()=>{if(!editable)return;const[code,key]=input.dataset.hrWage.split('|');hrv1SetWage(model,code,state.hrCostMonth,key,Number(input.value.replace(/,/g,''))||0);});
+  main.querySelectorAll('[data-hr-wage-history]').forEach(button=>button.onclick=()=>{const code=button.dataset.hrWageHistory,employee=model.employees.find(item=>item.code===code),history=(model.wageHistory[code]||[]).slice().sort((a,b)=>a.from<b.from?-1:1);alert(`${employee&&employee.name||code} 시급·수당 변경 이력\n\n${history.map(entry=>`${entry.from==='2000-01'?'처음부터':entry.from+'부터'} · 시급 ${(+entry.hourly||0).toLocaleString()}원 · 식대 ${(+entry.meal||0).toLocaleString()} · 교통비 ${(+entry.transport||0).toLocaleString()} · 직책 ${(+entry.position||0).toLocaleString()} · 기타 ${(+entry.other||0).toLocaleString()}`).join('\n')||'이력 없음'}\n\n시급을 바꾸려면 월별 조회에서 적용할 달을 고른 뒤 수정하고 저장하세요.`);});
+  document.getElementById('hrv1SaveCost').onclick=async()=>{const button=document.getElementById('hrv1SaveCost');button.disabled=true;button.textContent='저장 중...';const saved=await hrv1Save(cfg,model,'직원별 시급·수당과 계산 설정을 저장했습니다.');if(!saved&&document.body.contains(button)){button.disabled=false;button.textContent='시급·수당 저장';}};
 }
 async function renderHrEmployeesV1(main){
+  hrv1EnsureStyle();
   const cfg=await hrv1LoadConfig(),model=hrv1Model(cfg);state.hrEmployeeSearch=state.hrEmployeeSearch||'';
-  const list=model.employees.filter(employee=>!state.hrEmployeeSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrEmployeeSearch.toLowerCase()));
-  main.innerHTML=`<div class="topbar"><div><h1>직원 기본정보</h1><div class="hint">근무현황과 인건비 계산에 사용하는 직원 기준정보를 등록하고 관리합니다.</div></div><div class="actions"><button class="btn ghost" id="hrv1AddEmployee">＋ 직원 추가</button><button class="btn" id="hrv1SaveEmployees">직원정보 저장</button></div></div>${hrv1Tabs('직원기본정보')}
-  <div class="card"><div class="filter-toolbar hrv1-toolbar"><label>직원 검색<input id="hrv1EmployeeSearch" value="${maintEsc(state.hrEmployeeSearch)}" placeholder="성명·사번"></label><button class="btn ghost" id="hrv1EmployeeSearchBtn">조회</button><div class="hint">기본정보에 등록한 재직 직원은 해당 월 근무현황에 자동으로 불러옵니다.</div></div></div>
-  <div class="card"><div class="section-head"><h2><span class="dot"></span>직원 기본정보</h2><span class="hint">${list.length}명</span></div><div class="mobile-scroll-hint">↔ 표를 좌우로 밀어 전체 항목을 확인하세요.</div><div class="table-scroll hrv1-table-shell"><table class="hrv1-employee-table"><thead><tr><th>No.</th><th>사번</th><th>성명</th><th>입사일</th><th>퇴사일</th><th>부서</th><th>직책</th><th>국적</th><th>고용형태</th><th>표준시간</th><th>재직상태</th><th>관리</th></tr></thead><tbody>${list.map((employee,index)=>`<tr data-hr-employee="${employee.code}"><td>${index+1}</td><td><input data-key="code" value="${maintEsc(employee.code)}"></td><td><input data-key="name" value="${maintEsc(employee.name)}"></td><td><input data-key="join" type="date" min="1990-01-01" max="2100-12-31" value="${employee.join||''}"></td><td><input data-key="exit" type="date" min="1990-01-01" max="2100-12-31" value="${employee.exit||''}"></td><td><select data-key="dept">${['생산팀','물류팀','품질팀','관리팀'].map(value=>`<option ${employee.dept===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="position" value="${maintEsc(employee.position||'')}"></td><td><input data-key="nationality" value="${maintEsc(employee.nationality||'')}"></td><td><select data-key="employment">${['정규직','계약직','일용직','아르바이트'].map(value=>`<option ${employee.employment===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="standard" type="number" step="0.5" value="${employee.standard||8}"></td><td><select data-key="status"><option ${employee.status==='재직'?'selected':''}>재직</option><option ${employee.status==='퇴사'?'selected':''}>퇴사</option></select></td><td><button class="btn danger" data-hr-delete="${employee.code}">삭제</button></td></tr>`).join('')}</tbody></table></div><div class="maint-card-note" style="margin-top:12px"><strong>개인정보 관리 안내</strong>주민등록번호·계좌번호 같은 민감정보는 이 화면에 저장하지 않는 것을 권장합니다. 시급과 수당은 인건비 계산 화면에서 별도로 관리합니다.</div></div>`;
+  if(typeof state.hrHideInactive!=='boolean')state.hrHideInactive=false;
+  if(typeof state.hrHideRetired!=='boolean')state.hrHideRetired=false;
+  const list=model.employees.filter(employee=>(!state.hrEmployeeSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrEmployeeSearch.toLowerCase()))&&(!state.hrHideInactive||employee.active!=='미사용')&&(!state.hrHideRetired||employee.status!=='퇴사'));
+  const counts={use:model.employees.filter(e=>e.active!=='미사용').length,unused:model.employees.filter(e=>e.active==='미사용').length,retired:model.employees.filter(e=>e.status==='퇴사').length};
+  const check=hrv1Validate(model);
+  const warnHtml=check.warnings.length?`<div class="hrv2-warn"><b>⚠ 확인이 필요한 직원정보 ${check.warnings.length}건</b><div style="margin-top:4px;line-height:1.6">${check.warnings.slice(0,6).map(maintEsc).join('<br>')}${check.warnings.length>6?`<br>외 ${check.warnings.length-6}건`:''}</div></div>`:'';
+  main.innerHTML=`<div class="topbar"><div><h1>직원 기본정보</h1><div class="hint">근무현황과 인건비 계산에 사용하는 직원 기준정보를 등록하고 관리합니다.</div></div><div class="actions"><span id="hrv1DirtyBadge" class="hrv2-dirty" ${hrv1Dirty?'':'hidden'}>저장 안 된 변경 있음</span><button class="btn ghost" id="hrv1AddEmployee">＋ 직원 추가</button><button class="btn" id="hrv1SaveEmployees">직원정보 저장</button></div></div>${hrv1Tabs('직원기본정보')}
+  <div class="card"><div class="filter-toolbar hrv1-toolbar"><label>직원 검색<input id="hrv1EmployeeSearch" value="${maintEsc(state.hrEmployeeSearch)}" placeholder="성명·사번"></label><button class="btn ghost" id="hrv1EmployeeSearchBtn">조회</button><label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="hrv1HideInactive" ${state.hrHideInactive?'checked':''} style="width:18px;height:18px">미사용 숨기기</label><label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="hrv1HideRetired" ${state.hrHideRetired?'checked':''} style="width:18px;height:18px">퇴사자 숨기기</label><div class="hint">사용 ${counts.use} · 미사용 ${counts.unused} · 퇴사 ${counts.retired} · 미사용 직원은 그달 근무 데이터가 없으면 근무입력에 나오지 않습니다.</div></div></div>
+  <div class="card">${warnHtml}<div class="section-head"><h2><span class="dot"></span>직원 기본정보</h2><span class="hint">${list.length}명</span></div><div class="mobile-scroll-hint">↔ 표를 좌우로 밀어 전체 항목을 확인하세요.</div><div class="table-scroll hrv1-table-shell"><table class="hrv1-employee-table"><thead><tr><th>No.</th><th>사번</th><th>성명</th><th>입사일</th><th>퇴사일</th><th>부서</th><th>직책</th><th>국적</th><th>고용형태</th><th>표준시간</th><th>재직상태</th><th>비고</th><th>사용여부</th><th>관리</th></tr></thead><tbody>${list.map((employee,index)=>`<tr data-hr-employee="${employee.code}" class="${employee.active==='미사용'?'hrv2-inactive':''}"><td>${index+1}</td><td><input data-key="code" value="${maintEsc(employee.code)}"></td><td><input data-key="name" value="${maintEsc(employee.name)}" placeholder="이름 입력"></td><td><input data-key="join" type="date" min="1990-01-01" max="2100-12-31" value="${employee.join||''}"></td><td><input data-key="exit" type="date" min="1990-01-01" max="2100-12-31" value="${employee.exit||''}"></td><td><select data-key="dept">${['생산팀','물류팀','품질팀','관리팀'].map(value=>`<option ${employee.dept===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="position" value="${maintEsc(employee.position||'')}"></td><td><input data-key="nationality" value="${maintEsc(employee.nationality||'')}"></td><td><select data-key="employment">${['정규직','계약직','일용직','아르바이트'].map(value=>`<option ${employee.employment===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="standard" type="number" step="0.5" value="${employee.standard||8}"></td><td><select data-key="status"><option ${employee.status==='재직'?'selected':''}>재직</option><option ${employee.status==='퇴사'?'selected':''}>퇴사</option></select></td><td><input data-key="memo" value="${maintEsc(employee.memo||'')}" placeholder="메모" style="min-width:140px"></td><td><select data-key="active"><option ${employee.active!=='미사용'?'selected':''}>사용</option><option ${employee.active==='미사용'?'selected':''}>미사용</option></select></td><td style="white-space:nowrap"><button class="btn ghost" data-hr-exit="${employee.code}">${employee.status==='퇴사'?'퇴사 취소':'퇴사 처리'}</button> <button class="btn danger" data-hr-delete="${employee.code}">삭제</button></td></tr>`).join('')}</tbody></table></div><div class="maint-card-note" style="margin-top:12px"><strong>개인정보 관리 안내</strong>주민등록번호·계좌번호 같은 민감정보는 이 화면에 저장하지 않는 것을 권장합니다. 시급과 수당은 인건비 계산 화면에서 별도로 관리합니다. 실제로 근무하지 않는 행은 삭제 대신 '미사용'으로 바꾸면 과거 기록이 보존됩니다.</div></div>`;
   hrv1WireTabs(main);
   document.getElementById('hrv1EmployeeSearchBtn').onclick=()=>{state.hrEmployeeSearch=document.getElementById('hrv1EmployeeSearch').value.trim();render();};
-  document.getElementById('hrv1AddEmployee').onclick=()=>{let number=1;while(model.employees.some(employee=>employee.code===`BP-${String(number).padStart(3,'0')}`))number++;const code=`BP-${String(number).padStart(3,'0')}`;model.employees.push({code,name:'신규 직원',join:todayStr(),exit:'',dept:'생산팀',position:'사원',nationality:'대한민국',employment:'정규직',standard:8,status:'재직'});model.wages[code]={hourly:0,meal:0,transport:0,position:0,other:0};Object.keys(model.rosters).forEach(month=>{const employee=model.employees[model.employees.length-1];if(hrv1Eligible(employee,month))model.rosters[month].push(code);});render();};
-  main.querySelectorAll('[data-hr-employee]').forEach(row=>row.querySelectorAll('[data-key]').forEach(input=>input.onchange=()=>{const employee=model.employees.find(item=>item.code===row.dataset.hrEmployee);if(!employee)return;hrv1Dirty=true;
+  document.getElementById('hrv1HideInactive').onchange=event=>{state.hrHideInactive=event.target.checked;render();};
+  document.getElementById('hrv1HideRetired').onchange=event=>{state.hrHideRetired=event.target.checked;render();};
+  document.getElementById('hrv1AddEmployee').onclick=()=>{let number=1;while(model.employees.some(employee=>employee.code===`BP-${String(number).padStart(3,'0')}`))number++;const code=`BP-${String(number).padStart(3,'0')}`;model.employees.push({code,name:'',join:todayStr(),exit:'',dept:'생산팀',position:'사원',nationality:'대한민국',employment:'정규직',standard:8,status:'재직',memo:'',active:'사용'});model.wages[code]={hourly:0,meal:0,transport:0,position:0,other:0};model.wageHistory[code]=[{from:'2000-01',hourly:0,meal:0,transport:0,position:0,other:0}];hrv1MarkDirty();render();toast('직원 행을 추가했습니다. 이름을 입력하고 저장하세요.');};
+  main.querySelectorAll('[data-hr-employee]').forEach(row=>row.querySelectorAll('[data-key]').forEach(input=>input.onchange=()=>{const employee=model.employees.find(item=>item.code===row.dataset.hrEmployee);if(!employee)return;hrv1MarkDirty();
     if(input.dataset.key==='name'){const prevName=String(employee.name||'').trim(),nextName=input.value.trim();if(prevName&&prevName!=='신규 직원'&&nextName!==prevName&&hrv1HasHistory(model,employee.code)&&!confirm(`'${prevName}' 직원은 과거 근무기록이 있습니다.\n이름을 바꾸면 과거 근무기록도 '${nextName||'(빈 이름)'}' 이름으로 표시됩니다.\n\n같은 사람의 이름 수정이면 [확인]\n다른 사람이면 [취소] 후 '＋ 직원 추가'로 새로 등록하세요.`)){input.value=employee.name||'';return;}}
     if((input.dataset.key==='join'||input.dataset.key==='exit')&&input.value&&!hrv1ValidDate(input.value)){toast('⚠️ 날짜를 다시 확인해주세요. (1990~2100년, 예: 2026-03-09)');input.value=employee[input.dataset.key]||'';return;}
-    const oldCode=employee.code,value=input.dataset.key==='standard'?Number(input.value)||0:input.value;if(input.dataset.key==='code'&&value!==oldCode){if(model.employees.some(item=>item!==employee&&item.code===value)){toast('이미 사용 중인 사번입니다.');render();return;}Object.values(model.rosters).forEach(roster=>{const index=roster.indexOf(oldCode);if(index>=0)roster[index]=value;});Object.values(model.rosterExcluded||{}).forEach(list=>{const index=list.indexOf(oldCode);if(index>=0)list[index]=value;});Object.values(model.monthly).forEach(month=>{if(month[oldCode]){month[value]=month[oldCode];delete month[oldCode];}});model.wages[value]=model.wages[oldCode]||{hourly:0,meal:0,transport:0,position:0,other:0};delete model.wages[oldCode];row.dataset.hrEmployee=value;}employee[input.dataset.key]=value;}));
-  main.querySelectorAll('[data-hr-delete]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrDelete);if(!employee||!confirm(`${employee.name} 직원 기본정보를 삭제할까요?`))return;model.employees=model.employees.filter(item=>item.code!==employee.code);Object.keys(model.rosters).forEach(month=>model.rosters[month]=model.rosters[month].filter(code=>code!==employee.code));delete model.wages[employee.code];render();});
+    const oldCode=employee.code,value=input.dataset.key==='standard'?Number(input.value)||0:input.value;if(input.dataset.key==='code'&&value!==oldCode){if(model.employees.some(item=>item!==employee&&item.code===value)){toast('이미 사용 중인 사번입니다.');render();return;}Object.values(model.rosters).forEach(roster=>{const index=roster.indexOf(oldCode);if(index>=0)roster[index]=value;});Object.values(model.rosterExcluded||{}).forEach(list=>{const index=list.indexOf(oldCode);if(index>=0)list[index]=value;});Object.values(model.monthly).forEach(month=>{if(month[oldCode]){month[value]=month[oldCode];delete month[oldCode];}});model.wages[value]=model.wages[oldCode]||{hourly:0,meal:0,transport:0,position:0,other:0};delete model.wages[oldCode];if(model.wageHistory[oldCode]){model.wageHistory[value]=model.wageHistory[oldCode];delete model.wageHistory[oldCode];}row.dataset.hrEmployee=value;}employee[input.dataset.key]=value;
+    if(input.dataset.key==='status'&&value==='퇴사'&&!employee.exit)toast('퇴사일도 입력해주세요. 퇴사일이 없으면 모든 달 근무입력에서 빠집니다.');
+    if(input.dataset.key==='active')row.classList.toggle('hrv2-inactive',value==='미사용');}));
+  main.querySelectorAll('[data-hr-exit]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrExit);if(!employee)return;
+    if(employee.status==='퇴사'){if(!confirm(`${employee.name||employee.code} 직원의 퇴사를 취소할까요? (퇴사일 삭제, 재직으로 변경)`))return;employee.status='재직';employee.exit='';}
+    else{const date=prompt(`${employee.name||employee.code} 직원의 퇴사일을 입력하세요. (예: ${todayStr()})`,todayStr());if(date===null)return;if(!hrv1ValidDate(date.trim())){toast('⚠️ 날짜 형식이 잘못되었습니다. 예: 2026-12-31');return;}if(hrv1ValidDate(employee.join)&&date.trim()<employee.join){toast('⚠️ 퇴사일이 입사일보다 빠릅니다.');return;}employee.exit=date.trim();employee.status='퇴사';}
+    hrv1MarkDirty();render();toast('변경했습니다. 직원정보 저장을 눌러야 반영됩니다.');});
+  main.querySelectorAll('[data-hr-delete]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrDelete);if(!employee)return;if(hrv1HasHistory(model,employee.code)&&!confirm(`${employee.name||employee.code} 직원은 근무기록이 있습니다.\n삭제 대신 사용여부를 '미사용'으로 바꾸는 것을 권장합니다.\n\n그래도 기본정보를 삭제할까요? (근무기록은 남지만 화면에 표시되지 않습니다)`))return;if(!hrv1HasHistory(model,employee.code)&&!confirm(`${employee.name||employee.code} 직원 기본정보를 삭제할까요?`))return;model.employees=model.employees.filter(item=>item.code!==employee.code);Object.keys(model.rosters).forEach(month=>model.rosters[month]=model.rosters[month].filter(code=>code!==employee.code));delete model.wages[employee.code];render();});
   document.getElementById('hrv1SaveEmployees').onclick=async()=>{const button=document.getElementById('hrv1SaveEmployees');button.disabled=true;button.textContent='저장 중...';const saved=await hrv1Save(cfg,model,'직원 기본정보를 저장했습니다.');if(!saved&&document.body.contains(button)){button.disabled=false;button.textContent='직원정보 저장';}};
 }
-
 window.BPONE_LOGISTICS_V191={
   version:LG191_VERSION,
   loadModel:lg191LoadModel,

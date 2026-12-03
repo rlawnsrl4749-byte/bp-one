@@ -4715,6 +4715,10 @@ async function loadConfig(){
   return normalizeConfig(JSON.parse(JSON.stringify(c.config)));
 }
 async function saveConfig(cfg,options={}){
+  if(!options.keepHr&&cfg&&typeof hrv1FetchServerConfig==='function'){
+    try{const server=await hrv1FetchServerConfig(activeCompanyCode||'BLUEPINE');if(server&&server.hrAttendanceV1)cfg.hrAttendanceV1=server.hrAttendanceV1;}
+    catch(error){console.warn('[설정 저장] 최신 근무·직원 자료 확인 실패',error);}
+  }
   const c = await ensureCache();
   const prev = c.config;
   c.config = cfg;
@@ -29713,7 +29717,45 @@ const HRV1_2026_HOLIDAYS={
   '2026-09-24':'추석 연휴','2026-09-25':'추석','2026-09-26':'추석 연휴',
   '2026-10-05':'대체공휴일'
 };
-let hrv1DraftConfig=null,hrv1DraftCompany='';
+let hrv1DraftConfig=null,hrv1DraftCompany='',hrv1BaseUpdatedAt='',hrv1LastServerCheck=0,hrv1Dirty=false;
+function hrv1ValidDate(value){const text=String(value||'');return /^\d{4}-\d{2}-\d{2}$/.test(text)&&text>='1990-01-01'&&text<='2100-12-31';}
+async function hrv1FetchServerConfig(companyCode){
+  const result=await sb.from('module_records').select('payload').eq('company_code',companyCode||activeCompanyCode||'BLUEPINE').eq('module','app_config').eq('record_id',CONFIG_KEY).maybeSingle();
+  if(result.error)throw result.error;
+  return result.data&&result.data.payload||null;
+}
+function hrv1HasHistory(model,code){
+  return Object.values(model.monthly||{}).some(month=>month&&month[code]&&HRV1_TYPES.some(type=>Object.keys(month[code][type]||{}).length));
+}
+function hrv1Validate(model){
+  const errors=[],warnings=[],seen=new Map();
+  (model.employees||[]).forEach((employee,index)=>{
+    const code=String(employee.code||'').trim(),name=String(employee.name||'').trim(),label=`${index+1}번 ${name||'(이름 없음)'}${code?` [${code}]`:''}`;
+    if(!code)errors.push(`${label}: 사번이 비어 있습니다.`);
+    else if(seen.has(code))errors.push(`${label}: 사번이 ${seen.get(code)}와 중복됩니다.`);
+    else seen.set(code,label);
+    [['join','입사일'],['exit','퇴사일']].forEach(([key,title])=>{if(employee[key]&&!hrv1ValidDate(employee[key]))errors.push(`${label}: ${title} '${employee[key]}' 형식이 잘못되었습니다. (예: 2026-03-09)`);});
+    if(hrv1ValidDate(employee.join)&&hrv1ValidDate(employee.exit)&&employee.exit<employee.join)errors.push(`${label}: 퇴사일이 입사일보다 빠릅니다.`);
+    if(employee.status==='퇴사'&&!employee.exit)warnings.push(`${label}: 퇴사 상태인데 퇴사일이 없습니다. (모든 달 근무입력에서 제외됩니다)`);
+    if(!name||name==='신규 직원')warnings.push(`${label}: 이름을 입력해주세요.`);
+  });
+  return{errors,warnings};
+}
+function hrv1Exclude(model,month,code){
+  if(!model.rosterExcluded[month])model.rosterExcluded[month]=[];
+  if(!model.rosterExcluded[month].includes(code))model.rosterExcluded[month].push(code);
+  hrv1Dirty=true;
+}
+function hrv1Unexclude(model,month,code){
+  model.rosterExcluded[month]=(model.rosterExcluded[month]||[]).filter(item=>item!==code);
+  hrv1Dirty=true;
+}
+if(!window.__hrv1DirtyWatch){
+  window.__hrv1DirtyWatch=true;
+  document.addEventListener('input',event=>{const target=event.target;if(target&&target.closest&&target.closest('[data-hr-hour],[data-hr-wage],[data-hr-rate],[data-hr-employee]'))hrv1Dirty=true;},true);
+  document.addEventListener('click',event=>{const target=event.target;if(target&&target.closest&&target.closest('[data-hr-delete],#hrv1AddEmployee.btn'))hrv1Dirty=true;},true);
+  window.addEventListener('beforeunload',event=>{if(hrv1Dirty){event.preventDefault();event.returnValue='';}});
+}
 function hrv1EmptyRecord(){return Object.fromEntries(HRV1_TYPES.map(type=>[type,{}]));}
 function hrv1SeedModel(){
   const employees=[
@@ -29764,6 +29806,15 @@ function hrv1Model(cfg){
   if(!model.wages||typeof model.wages!=='object')model.wages={};
   if(!model.rates||typeof model.rates!=='object')model.rates={over:1.5,night:.5,special:1.5,specialOver:2};
   if(!model.holidays||typeof model.holidays!=='object')model.holidays={};
+  if(!model.rosterExcluded||typeof model.rosterExcluded!=='object'){
+    model.rosterExcluded={};
+    const currentMonth=todayStr().slice(0,7);
+    Object.entries(model.rosters).forEach(([month,codes])=>{
+      if(!Array.isArray(codes)||month>=currentMonth)return;
+      const kept=new Set(codes);
+      model.rosterExcluded[month]=model.employees.filter(employee=>hrv1Eligible(employee,month)&&!kept.has(employee.code)).map(employee=>employee.code);
+    });
+  }
   model.employees.forEach(employee=>{if(!model.wages[employee.code])model.wages[employee.code]={hourly:0,meal:0,transport:0,position:0,other:0};});
   Object.entries(model.monthly).forEach(([month,employees])=>Object.values(employees||{}).forEach(record=>{
     HRV1_TYPES.forEach(type=>{if(!record[type])record[type]={};});
@@ -29797,6 +29848,18 @@ async function hrv1LoadConfig(){
   if(!hrv1DraftConfig||hrv1DraftCompany!==companyCode){
     hrv1DraftConfig=await loadConfig();
     hrv1DraftCompany=companyCode;
+    hrv1BaseUpdatedAt=hrv1DraftConfig.hrAttendanceV1&&hrv1DraftConfig.hrAttendanceV1.updatedAt||'';
+    hrv1LastServerCheck=0;hrv1Dirty=false;
+  }
+  if(!hrv1Dirty&&Date.now()-hrv1LastServerCheck>10000){
+    hrv1LastServerCheck=Date.now();
+    try{
+      const server=await hrv1FetchServerConfig(companyCode),serverHr=server&&server.hrAttendanceV1;
+      if(serverHr&&(serverHr.updatedAt||'')!==hrv1BaseUpdatedAt){
+        hrv1DraftConfig.hrAttendanceV1=JSON.parse(JSON.stringify(serverHr));
+        hrv1BaseUpdatedAt=serverHr.updatedAt||'';
+      }
+    }catch(error){console.warn('[근무현황] 최신 자료 확인 실패',error);}
   }
   return hrv1DraftConfig;
 }
@@ -29806,10 +29869,15 @@ function hrv1MonthMeta(month){
 }
 function hrv1Eligible(employee,month){
   const meta=hrv1MonthMeta(month),end=`${month}-${String(meta.days).padStart(2,'0')}`,start=`${month}-01`;
-  return employee.status!=='퇴사'&&(!employee.join||employee.join<=end)&&(!employee.exit||employee.exit>=start);
+  const join=hrv1ValidDate(employee.join)?employee.join:'',exit=hrv1ValidDate(employee.exit)?employee.exit:'';
+  if(join&&join>end)return false;
+  if(exit)return exit>=start;
+  return employee.status!=='퇴사';
 }
 function hrv1Roster(model,month){
-  if(!Array.isArray(model.rosters[month]))model.rosters[month]=model.employees.filter(employee=>hrv1Eligible(employee,month)).map(employee=>employee.code);
+  if(!model.rosterExcluded||typeof model.rosterExcluded!=='object')model.rosterExcluded={};
+  const excluded=new Set(model.rosterExcluded[month]||[]);
+  model.rosters[month]=model.employees.filter(employee=>hrv1Eligible(employee,month)&&!excluded.has(employee.code)).map(employee=>employee.code);
   return model.rosters[month];
 }
 function hrv1Record(model,month,code){
@@ -29873,11 +29941,25 @@ function hrv1WireHorizontalScroll(main){
   requestAnimationFrame(()=>{syncWidth();freezeIdentity();});
 }
 async function hrv1Save(cfg,model,message){
-  model.updatedAt=new Date().toISOString();
+  const check=hrv1Validate(model);
+  if(check.errors.length){alert('저장할 수 없습니다. 아래 내용을 먼저 고쳐주세요.\n\n'+check.errors.slice(0,12).join('\n'));return false;}
+  if(state.view==='직원기본정보'&&check.warnings.length&&!confirm('확인이 필요한 직원정보가 있습니다.\n\n'+check.warnings.slice(0,12).join('\n')+(check.warnings.length>12?`\n외 ${check.warnings.length-12}건`:'')+'\n\n그대로 저장할까요?'))return false;
+  const companyCode=activeCompanyCode||'BLUEPINE';
   try{
-    const saved=await saveConfig(cfg);
+    const server=await hrv1FetchServerConfig(companyCode),serverHr=server&&server.hrAttendanceV1,serverAt=serverHr&&serverHr.updatedAt||'';
+    if(serverAt&&serverAt!==hrv1BaseUpdatedAt){
+      const when=new Date(serverAt).toLocaleString('ko-KR');
+      if(!confirm(`다른 사용자(또는 다른 창)가 ${when}에 근무·직원 정보를 먼저 저장했습니다.\n\n[확인] 지금 화면 내용으로 저장 (먼저 저장된 근무·직원 정보는 덮어씀)\n[취소] 저장하지 않고 최신 자료 다시 불러오기`)){
+        hrv1DraftConfig=null;hrv1Dirty=false;await render();return false;
+      }
+    }
+    model.updatedAt=new Date().toISOString();
+    const target=server?normalizeConfig(JSON.parse(JSON.stringify(server))):cfg;
+    target.hrAttendanceV1=model;
+    const saved=await saveConfig(target,{keepHr:true});
     hrv1DraftConfig=saved;
-    hrv1DraftCompany=activeCompanyCode||'BLUEPINE';
+    hrv1DraftCompany=companyCode;
+    hrv1BaseUpdatedAt=model.updatedAt;hrv1Dirty=false;hrv1LastServerCheck=Date.now();
     toast(message);
     await render();
     return true;
@@ -29952,11 +30034,11 @@ async function renderHrAttendanceV1(main){
   <div class="hrv1-kpis"><div><span>조회 직원</span><b>${list.length}명</b><small>이달 근무현황</small></div><div><span>기본 근무시간</span><b>${fmtNum(totals.base,1)} H</b><small>조퇴 등 차감 후</small></div><div><span>연장 근무시간</span><b>${fmtNum(totals.over,1)} H</b><small>전체 합계</small></div><div><span>특근·특근잔업</span><b>${fmtNum(totals.special+totals.specialOver,1)} H</b><small>휴일 근무</small></div><div><span>총 근무시간</span><b>${fmtNum(totals.grand,1)} H</b><small>조퇴 등 제외</small></div></div>
   <div class="card"><div class="section-head"><h2><span class="dot"></span>${meta.year}년 ${meta.month}월 근무시간 현황</h2><span class="hint">기본합계·총합계는 조퇴/외출/지각 차감 · 토·일·공휴일은 특근 자동 반영 · 방향키 이동</span></div><div class="mobile-scroll-hint">↔ 성명까지 고정되며, 입사일·날짜·시간 입력 영역만 좌우로 이동합니다.</div><div class="hrv1-top-scroll" aria-label="근무현황 상단 가로 스크롤"><div></div></div><div class="table-scroll hrv1-table-shell hrv1-attendance-shell"><table class="hrv1-attendance"><thead><tr><th class="hrv1-sticky hrv1-manage">상세</th><th class="hrv1-sticky hrv1-no">No.</th><th class="hrv1-sticky hrv1-name">성명</th><th class="hrv1-join">입사일</th>${heads}<th>기본합계</th><th>연장합계</th><th>심야합계</th><th>특근합계</th><th>특근잔업</th><th>조퇴 등</th><th>총합계</th><th>삭제</th></tr></thead><tbody>${body||'<tr><td colspan="44" class="empty-state">표시할 직원이 없습니다.</td></tr>'}</tbody></table></div></div>`;
   hrv1WireTabs(main);
-  document.getElementById('hrv1Month').onchange=event=>{state.hrMonth=event.target.value;state.hrExpanded=[];render();};
+  document.getElementById('hrv1Month').onchange=event=>{state.hrMonth=event.target.value;state.hrExpanded=[];hrv1LastServerCheck=0;render();};
   document.getElementById('hrv1SearchBtn').onclick=()=>{state.hrSearch=document.getElementById('hrv1Search').value.trim();render();};
-  document.getElementById('hrv1AddBtn').onclick=()=>{const code=document.getElementById('hrv1AddEmployee').value;if(!code){toast('추가할 직원을 선택해주세요.');return;}model.rosters[month]=[...new Set([...roster,code])];render();};
+  document.getElementById('hrv1AddBtn').onclick=()=>{const code=document.getElementById('hrv1AddEmployee').value;if(!code){toast('추가할 직원을 선택해주세요.');return;}hrv1Unexclude(model,month,code);render();};
   main.querySelectorAll('[data-hr-expand]').forEach(button=>button.onclick=()=>{expanded.has(button.dataset.hrExpand)?expanded.delete(button.dataset.hrExpand):expanded.add(button.dataset.hrExpand);state.hrExpanded=[...expanded];render();});
-  main.querySelectorAll('[data-hr-remove]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrRemove);if(!employee||!confirm(`${employee.name} 직원을 ${month} 근무현황에서만 제외할까요?`))return;model.rosters[month]=roster.filter(code=>code!==employee.code);state.hrExpanded=state.hrExpanded.filter(code=>code!==employee.code);render();});
+  main.querySelectorAll('[data-hr-remove]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrRemove);if(!employee||!confirm(`${employee.name} 직원을 ${month} 근무현황에서만 제외할까요?`))return;hrv1Exclude(model,month,employee.code);state.hrExpanded=state.hrExpanded.filter(code=>code!==employee.code);render();});
   main.querySelectorAll('[data-hr-hour]').forEach(input=>input.oninput=()=>{const[code,type,day]=input.dataset.hrHour.split('|'),record=hrv1Record(model,month,code),value=input.value.trim();if(value==='')delete record[type][day];else record[type][day]=Number(value)||value;main.querySelectorAll('[data-hr-hour]').forEach(other=>{if(other!==input&&other.dataset.hrHour===input.dataset.hrHour)other.value=input.value;});});
   hrv1WireGridNavigation(main);
   hrv1WireHorizontalScroll(main);
@@ -29971,7 +30053,7 @@ function hrv1Hours(model,code,months){
 }
 function hrv1CostRow(model,employee,months){
   const wage=model.wages[employee.code]||(model.wages[employee.code]={hourly:0,meal:0,transport:0,position:0,other:0}),hours=hrv1Hours(model,employee.code,months),hourly=Number(wage.hourly)||0;
-  const allowanceMonths=months.filter(month=>(model.rosters[month]||Object.keys(model.monthly[month]||{})).includes(employee.code)).length;
+  const allowanceMonths=months.filter(month=>hrv1Roster(model,month).includes(employee.code)).length;
   const netBaseHours=Math.max(0,hours.기본-hours['조퇴/외출/지각']),base=netBaseHours*hourly,over=hours.연장*hourly*(Number(model.rates.over)||0),night=hours.심야*hourly*(Number(model.rates.night)||0),special=hours.특근*hourly*(Number(model.rates.special)||0),specialOver=hours.특근잔업*hourly*(Number(model.rates.specialOver)||0),deduction=hours['조퇴/외출/지각']*hourly;
   const allowance=['meal','transport','position','other'].reduce((sum,key)=>sum+(Number(wage[key])||0),0)*allowanceMonths,hourlyTotal=base+over+night+special+specialOver;
   return{wage,hours,netBaseHours,allowanceMonths,base,over,night,special,specialOver,deduction,allowance,hourlyTotal,total:hourlyTotal+allowance};
@@ -29979,7 +30061,7 @@ function hrv1CostRow(model,employee,months){
 async function renderHrCostV1(main){
   const cfg=await hrv1LoadConfig(),model=hrv1Model(cfg);state.hrCostMode=state.hrCostMode||'month';state.hrCostMonth=state.hrCostMonth||state.hrMonth||todayStr().slice(0,7);state.hrCostYear=state.hrCostYear||String(new Date().getFullYear());state.hrCostSearch=state.hrCostSearch||'';
   const months=state.hrCostMode==='year'?Object.keys(model.monthly).filter(month=>month.startsWith(state.hrCostYear+'-')).sort():[state.hrCostMonth],label=state.hrCostMode==='year'?`${state.hrCostYear}년`:`${state.hrCostMonth.replace('-','년 ')}월`;
-  const rosterCodes=new Set(months.flatMap(month=>model.rosters[month]||Object.keys(model.monthly[month]||{})));
+  const rosterCodes=new Set(months.flatMap(month=>hrv1Roster(model,month)));
   const list=model.employees.filter(employee=>(state.hrCostMode==='month'?hrv1Roster(model,state.hrCostMonth).includes(employee.code):rosterCodes.has(employee.code))&&(!state.hrCostSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrCostSearch.toLowerCase())));
   const rows=list.map(employee=>({employee,...hrv1CostRow(model,employee,months)}));let totalHours=0,hourlyTotal=0,allowanceTotal=0,grand=0;
   rows.forEach(row=>{totalHours+=row.netBaseHours+row.hours.연장+row.hours.심야+row.hours.특근+row.hours.특근잔업;hourlyTotal+=row.hourlyTotal;allowanceTotal+=row.allowance;grand+=row.total;});
@@ -30001,11 +30083,14 @@ async function renderHrEmployeesV1(main){
   const list=model.employees.filter(employee=>!state.hrEmployeeSearch||`${employee.code} ${employee.name}`.toLowerCase().includes(state.hrEmployeeSearch.toLowerCase()));
   main.innerHTML=`<div class="topbar"><div><h1>직원 기본정보</h1><div class="hint">근무현황과 인건비 계산에 사용하는 직원 기준정보를 등록하고 관리합니다.</div></div><div class="actions"><button class="btn ghost" id="hrv1AddEmployee">＋ 직원 추가</button><button class="btn" id="hrv1SaveEmployees">직원정보 저장</button></div></div>${hrv1Tabs('직원기본정보')}
   <div class="card"><div class="filter-toolbar hrv1-toolbar"><label>직원 검색<input id="hrv1EmployeeSearch" value="${maintEsc(state.hrEmployeeSearch)}" placeholder="성명·사번"></label><button class="btn ghost" id="hrv1EmployeeSearchBtn">조회</button><div class="hint">기본정보에 등록한 재직 직원은 해당 월 근무현황에 자동으로 불러옵니다.</div></div></div>
-  <div class="card"><div class="section-head"><h2><span class="dot"></span>직원 기본정보</h2><span class="hint">${list.length}명</span></div><div class="mobile-scroll-hint">↔ 표를 좌우로 밀어 전체 항목을 확인하세요.</div><div class="table-scroll hrv1-table-shell"><table class="hrv1-employee-table"><thead><tr><th>No.</th><th>사번</th><th>성명</th><th>입사일</th><th>퇴사일</th><th>부서</th><th>직책</th><th>국적</th><th>고용형태</th><th>표준시간</th><th>재직상태</th><th>관리</th></tr></thead><tbody>${list.map((employee,index)=>`<tr data-hr-employee="${employee.code}"><td>${index+1}</td><td><input data-key="code" value="${maintEsc(employee.code)}"></td><td><input data-key="name" value="${maintEsc(employee.name)}"></td><td><input data-key="join" type="date" value="${employee.join||''}"></td><td><input data-key="exit" type="date" value="${employee.exit||''}"></td><td><select data-key="dept">${['생산팀','물류팀','품질팀','관리팀'].map(value=>`<option ${employee.dept===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="position" value="${maintEsc(employee.position||'')}"></td><td><input data-key="nationality" value="${maintEsc(employee.nationality||'')}"></td><td><select data-key="employment">${['정규직','계약직','일용직','아르바이트'].map(value=>`<option ${employee.employment===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="standard" type="number" step="0.5" value="${employee.standard||8}"></td><td><select data-key="status"><option ${employee.status==='재직'?'selected':''}>재직</option><option ${employee.status==='퇴사'?'selected':''}>퇴사</option></select></td><td><button class="btn danger" data-hr-delete="${employee.code}">삭제</button></td></tr>`).join('')}</tbody></table></div><div class="maint-card-note" style="margin-top:12px"><strong>개인정보 관리 안내</strong>주민등록번호·계좌번호 같은 민감정보는 이 화면에 저장하지 않는 것을 권장합니다. 시급과 수당은 인건비 계산 화면에서 별도로 관리합니다.</div></div>`;
+  <div class="card"><div class="section-head"><h2><span class="dot"></span>직원 기본정보</h2><span class="hint">${list.length}명</span></div><div class="mobile-scroll-hint">↔ 표를 좌우로 밀어 전체 항목을 확인하세요.</div><div class="table-scroll hrv1-table-shell"><table class="hrv1-employee-table"><thead><tr><th>No.</th><th>사번</th><th>성명</th><th>입사일</th><th>퇴사일</th><th>부서</th><th>직책</th><th>국적</th><th>고용형태</th><th>표준시간</th><th>재직상태</th><th>관리</th></tr></thead><tbody>${list.map((employee,index)=>`<tr data-hr-employee="${employee.code}"><td>${index+1}</td><td><input data-key="code" value="${maintEsc(employee.code)}"></td><td><input data-key="name" value="${maintEsc(employee.name)}"></td><td><input data-key="join" type="date" min="1990-01-01" max="2100-12-31" value="${employee.join||''}"></td><td><input data-key="exit" type="date" min="1990-01-01" max="2100-12-31" value="${employee.exit||''}"></td><td><select data-key="dept">${['생산팀','물류팀','품질팀','관리팀'].map(value=>`<option ${employee.dept===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="position" value="${maintEsc(employee.position||'')}"></td><td><input data-key="nationality" value="${maintEsc(employee.nationality||'')}"></td><td><select data-key="employment">${['정규직','계약직','일용직','아르바이트'].map(value=>`<option ${employee.employment===value?'selected':''}>${value}</option>`).join('')}</select></td><td><input data-key="standard" type="number" step="0.5" value="${employee.standard||8}"></td><td><select data-key="status"><option ${employee.status==='재직'?'selected':''}>재직</option><option ${employee.status==='퇴사'?'selected':''}>퇴사</option></select></td><td><button class="btn danger" data-hr-delete="${employee.code}">삭제</button></td></tr>`).join('')}</tbody></table></div><div class="maint-card-note" style="margin-top:12px"><strong>개인정보 관리 안내</strong>주민등록번호·계좌번호 같은 민감정보는 이 화면에 저장하지 않는 것을 권장합니다. 시급과 수당은 인건비 계산 화면에서 별도로 관리합니다.</div></div>`;
   hrv1WireTabs(main);
   document.getElementById('hrv1EmployeeSearchBtn').onclick=()=>{state.hrEmployeeSearch=document.getElementById('hrv1EmployeeSearch').value.trim();render();};
   document.getElementById('hrv1AddEmployee').onclick=()=>{let number=1;while(model.employees.some(employee=>employee.code===`BP-${String(number).padStart(3,'0')}`))number++;const code=`BP-${String(number).padStart(3,'0')}`;model.employees.push({code,name:'신규 직원',join:todayStr(),exit:'',dept:'생산팀',position:'사원',nationality:'대한민국',employment:'정규직',standard:8,status:'재직'});model.wages[code]={hourly:0,meal:0,transport:0,position:0,other:0};Object.keys(model.rosters).forEach(month=>{const employee=model.employees[model.employees.length-1];if(hrv1Eligible(employee,month))model.rosters[month].push(code);});render();};
-  main.querySelectorAll('[data-hr-employee]').forEach(row=>row.querySelectorAll('[data-key]').forEach(input=>input.onchange=()=>{const employee=model.employees.find(item=>item.code===row.dataset.hrEmployee);const oldCode=employee.code,value=input.dataset.key==='standard'?Number(input.value)||0:input.value;if(input.dataset.key==='code'&&value!==oldCode){if(model.employees.some(item=>item!==employee&&item.code===value)){toast('이미 사용 중인 사번입니다.');render();return;}Object.values(model.rosters).forEach(roster=>{const index=roster.indexOf(oldCode);if(index>=0)roster[index]=value;});Object.values(model.monthly).forEach(month=>{if(month[oldCode]){month[value]=month[oldCode];delete month[oldCode];}});model.wages[value]=model.wages[oldCode]||{hourly:0,meal:0,transport:0,position:0,other:0};delete model.wages[oldCode];row.dataset.hrEmployee=value;}employee[input.dataset.key]=value;}));
+  main.querySelectorAll('[data-hr-employee]').forEach(row=>row.querySelectorAll('[data-key]').forEach(input=>input.onchange=()=>{const employee=model.employees.find(item=>item.code===row.dataset.hrEmployee);if(!employee)return;hrv1Dirty=true;
+    if(input.dataset.key==='name'){const prevName=String(employee.name||'').trim(),nextName=input.value.trim();if(prevName&&prevName!=='신규 직원'&&nextName!==prevName&&hrv1HasHistory(model,employee.code)&&!confirm(`'${prevName}' 직원은 과거 근무기록이 있습니다.\n이름을 바꾸면 과거 근무기록도 '${nextName||'(빈 이름)'}' 이름으로 표시됩니다.\n\n같은 사람의 이름 수정이면 [확인]\n다른 사람이면 [취소] 후 '＋ 직원 추가'로 새로 등록하세요.`)){input.value=employee.name||'';return;}}
+    if((input.dataset.key==='join'||input.dataset.key==='exit')&&input.value&&!hrv1ValidDate(input.value)){toast('⚠️ 날짜를 다시 확인해주세요. (1990~2100년, 예: 2026-03-09)');input.value=employee[input.dataset.key]||'';return;}
+    const oldCode=employee.code,value=input.dataset.key==='standard'?Number(input.value)||0:input.value;if(input.dataset.key==='code'&&value!==oldCode){if(model.employees.some(item=>item!==employee&&item.code===value)){toast('이미 사용 중인 사번입니다.');render();return;}Object.values(model.rosters).forEach(roster=>{const index=roster.indexOf(oldCode);if(index>=0)roster[index]=value;});Object.values(model.rosterExcluded||{}).forEach(list=>{const index=list.indexOf(oldCode);if(index>=0)list[index]=value;});Object.values(model.monthly).forEach(month=>{if(month[oldCode]){month[value]=month[oldCode];delete month[oldCode];}});model.wages[value]=model.wages[oldCode]||{hourly:0,meal:0,transport:0,position:0,other:0};delete model.wages[oldCode];row.dataset.hrEmployee=value;}employee[input.dataset.key]=value;}));
   main.querySelectorAll('[data-hr-delete]').forEach(button=>button.onclick=()=>{const employee=model.employees.find(item=>item.code===button.dataset.hrDelete);if(!employee||!confirm(`${employee.name} 직원 기본정보를 삭제할까요?`))return;model.employees=model.employees.filter(item=>item.code!==employee.code);Object.keys(model.rosters).forEach(month=>model.rosters[month]=model.rosters[month].filter(code=>code!==employee.code));delete model.wages[employee.code];render();});
   document.getElementById('hrv1SaveEmployees').onclick=async()=>{const button=document.getElementById('hrv1SaveEmployees');button.disabled=true;button.textContent='저장 중...';const saved=await hrv1Save(cfg,model,'직원 기본정보를 저장했습니다.');if(!saved&&document.body.contains(button)){button.disabled=false;button.textContent='직원정보 저장';}};
 }

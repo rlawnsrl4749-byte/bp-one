@@ -1,0 +1,30 @@
+name: Vercel 운영 소스 가져오기
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: 가져올 Vercel 배포 ID
+        required: true
+        default: dpl_7s7oLpWQn9VdXKk27JHVNAMH4mAe
+permissions:
+  contents: write
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: 소스 내려받기 (sha1 검증)
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_TEAM_ID: team_M55KMzBCxrB4nebex8kULEca
+          DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+        run: node tools/export-vercel.mjs
+      - name: 커밋
+        run: |
+          git config user.name "bp-one-export"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "운영 소스 가져오기: ${{ inputs.deployment_id }}" || echo "변경 없음"
+          git push

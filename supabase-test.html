@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BP ONE Supabase 연결 테스트</title>
+<style>
+body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:24px}
+.wrap{max-width:760px;margin:0 auto}
+.card{background:#111827;border:1px solid #334155;border-radius:16px;padding:22px;margin-bottom:16px}
+h1{font-size:24px;margin:0 0 8px}
+label{display:block;margin:12px 0 6px;color:#cbd5e1}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff}
+button{margin-top:14px;padding:12px 18px;border:0;border-radius:10px;background:#22c55e;color:#052e16;font-weight:700;cursor:pointer}
+button.secondary{background:#38bdf8;color:#082f49;margin-left:8px}
+pre{white-space:pre-wrap;word-break:break-word;background:#020617;padding:14px;border-radius:10px;min-height:120px}
+.ok{color:#4ade80} .bad{color:#f87171}
+.small{font-size:13px;color:#94a3b8}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>BP ONE Supabase 연결 테스트</h1>
+    <div class="small">운영 BP ONE과 별도 테스트 페이지입니다.</div>
+    <label>이메일</label>
+    <input id="email" value="kmv2@naver.com">
+    <label>비밀번호</label>
+    <input id="password" type="password" placeholder="Supabase에서 만든 비밀번호">
+    <button id="loginBtn">로그인 및 조회</button>
+    <button id="logoutBtn" class="secondary">로그아웃</button>
+  </div>
+  <div class="card">
+    <strong>결과</strong>
+    <pre id="result">대기 중...</pre>
+  </div>
+</div>
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const supabase = createClient(
+  "https://tewdeotayinwvucyuddu.supabase.co",
+  "sb_publishable_wKczBIpkagtSWGwHqlqQJg_9td1tPfm",
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true
+    }
+  }
+);
+
+const result = document.getElementById('result');
+const print = (value, ok=true) => {
+  result.className = ok ? 'ok' : 'bad';
+  result.textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+};
+
+async function runTest() {
+  try {
+    print('로그인 중...');
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+    const { data: authData, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+    if (authError) throw authError;
+
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('username,name,role,status,default_company')
+      .eq('auth_user_id', authData.user.id)
+      .single();
+    if (profileError) throw profileError;
+
+    const { count: dailyCount, error: dailyError } = await supabase
+      .from('daily_records')
+      .select('*', { count: 'exact', head: true })
+      .eq('company_code', 'BLUEPINE');
+    if (dailyError) throw dailyError;
+
+    const { count: moduleCount, error: moduleError } = await supabase
+      .from('module_records')
+      .select('*', { count: 'exact', head: true })
+      .eq('company_code', 'BLUEPINE');
+    if (moduleError) throw moduleError;
+
+    print({
+      ok: true,
+      email: authData.user.email,
+      profile,
+      daily_records: dailyCount,
+      module_records: moduleCount,
+      expected: { daily_records: 94, module_records: 1508 }
+    });
+  } catch (error) {
+    print({ ok:false, message:error.message, details:error }, false);
+  }
+}
+
+document.getElementById('loginBtn').addEventListener('click', runTest);
+document.getElementById('logoutBtn').addEventListener('click', async () => {
+  await supabase.auth.signOut();
+  print('로그아웃 완료');
+});
+</script>
+</body>
+</html>

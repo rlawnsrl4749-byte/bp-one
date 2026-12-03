@@ -1,0 +1,21 @@
+{
+  "headers": [
+    {
+      "source": "/bp-one-android.apk",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/vnd.android.package-archive"
+        },
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=\"BP_ONE_Android_1.0.9_Camera.apk\""
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
+        }
+      ]
+    }
+  ]
+}

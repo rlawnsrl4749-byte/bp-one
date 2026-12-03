@@ -1,0 +1,44 @@
+
+/* BP ONE 물류비 재설계 V187 */
+.lg187-page{width:100%!important;max-width:none!important;min-width:0!important}
+.lg187-page .logistics-allocation-note{line-height:1.55}
+.lg187-warning{border-color:#dfb35e!important;border-left-color:#c48114!important;background:#fff8e8!important;color:#775116!important}
+.lg187-kpi{grid-template-columns:repeat(5,minmax(0,1fr))!important}
+.lg187-badge{display:inline-flex;align-items:center;justify-content:center;padding:4px 8px;border-radius:999px;font-size:11px;font-weight:850;white-space:nowrap}
+.lg187-badge.ok{background:#e6f6ee;color:#247250}
+.lg187-badge.zero{background:#edf1f5;color:#687789}
+.lg187-badge.auto{background:#e7f0fc;color:#28548c}
+.lg187-badge.estimate{background:#eee8fa;color:#655095}
+.lg187-badge.warn{background:#fff0d5;color:#8a5b13}
+.lg187-close-state{margin-left:auto;display:flex;align-items:flex-end;padding-bottom:2px}
+.lg187-close-table{min-width:1250px!important}
+.lg187-input-table{min-width:1320px!important}
+.lg187-result-table{min-width:1750px!important}
+.lg187-center-table{min-width:1650px!important}
+.lg187-mapping-table{min-width:1200px!important}
+.lg187-mapping-list{min-width:900px!important}
+.lg187-settings-table{min-width:1750px!important;width:max-content!important;table-layout:auto!important}
+.lg187-channel-table{min-width:1350px!important;width:max-content!important}
+.lg187-page .table-scroll{width:100%!important;max-width:100%!important;overflow:auto!important;scrollbar-gutter:stable both-edges}
+.lg187-page .table-scroll::-webkit-scrollbar{width:12px;height:12px}
+.lg187-page .table-scroll::-webkit-scrollbar-track{background:#edf2f7;border-radius:8px}
+.lg187-page .table-scroll::-webkit-scrollbar-thumb{background:#9fb0c7;border:2px solid #edf2f7;border-radius:8px}
+.lg187-page table th{position:sticky;top:0;z-index:2;background:#eaf1fc}
+.lg187-page table th,.lg187-page table td{white-space:nowrap;vertical-align:middle}
+.lg187-page table td.name{white-space:normal;min-width:170px}
+.lg187-page table input,.lg187-page table select{min-width:125px}
+.lg187-page [data-lg187-scopevalue]{display:block;margin-top:6px;min-width:180px}
+.lg187-page [data-lg187-name]{min-width:190px}
+.lg187-page [data-lg187-material]{min-width:215px}
+.lg187-total td{background:#e8f0fb!important;font-weight:900;border-top:2px solid #aec4e2}
+.lg187-input-table td small{display:block;margin-top:4px;color:var(--text-secondary)}
+@media(max-width:1250px){
+  .lg187-kpi{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .lg187-page .logistics-allocation-setting-grid{grid-template-columns:1fr!important}
+}
+@media(max-width:760px){
+  .lg187-kpi{grid-template-columns:1fr!important}
+  .lg187-page .table-scroll{max-width:calc(100vw - 22px)!important}
+}
+html[data-theme="dark"] .lg187-warning{background:#312718!important;color:#f2d89f!important}
+html[data-theme="dark"] .lg187-page table th{background:#263753!important;color:#e7eef9!important}

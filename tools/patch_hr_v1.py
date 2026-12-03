@@ -15,7 +15,7 @@
 import sys
 
 src, dst = sys.argv[1], sys.argv[2]
-h = open(src, encoding='utf-8').read()
+h = open(src, encoding='utf-8', newline='').read()
 
 
 def rep(old, new, count=1):
@@ -219,5 +219,5 @@ rep("""async function saveConfig(cfg,options={}){
   }
   const c = await ensureCache();""")
 
-open(dst, 'w', encoding='utf-8').write(h)
+open(dst, 'w', encoding='utf-8', newline='').write(h)
 print('patched OK', len(h))

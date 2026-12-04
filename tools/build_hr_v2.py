@@ -14,7 +14,7 @@ def fns(path):
     txt=open(D+path,encoding='utf-8').read()
     st=[(m.start(),m.group(2)) for m in re.finditer(r'^(async function |function )(\w+)',txt,re.M)]
     return txt,[n for _,n in st]
-new_files=['hrv1Unexclude.js','core.js','attendance.js','cost.js','employees.js']
+new_files=['hrv1Unexclude.js','core.js','tabs.js','attendance.js','cost.js','employees.js']
 replaced={}
 for f in new_files:
     txt,names=fns(f)

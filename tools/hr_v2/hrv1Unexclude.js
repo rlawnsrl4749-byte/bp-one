@@ -119,6 +119,7 @@ function hrv1EnsureStyle(){
   html body .hrv1-attendance tbody td{height:auto!important}
   html body .hrv1-attendance tbody tr:first-child td{height:auto!important}
   html body .hrv1-attendance tbody tr:first-child .hrv1-day-cell{margin-top:0!important}
+  html body .hrv1-attendance th{top:0!important}
   html body .hrv1-attendance .hrv1-day-head{width:74px!important;min-width:74px!important}
   html body .hrv1-attendance.hrv2-compact .hrv1-day-head{width:104px!important;min-width:104px!important}
   html body .hrv1-attendance thead th:not(.hrv1-day-head):not(.hrv1-sticky):not(.hrv1-join){min-width:66px}

@@ -4225,13 +4225,13 @@ async function apiDispatch(action,payload={}){
     return {
       ok:true,
       settings:{
-        model:settings.model||'gpt-5-mini',
+        model:settings.model||'gpt-6.1-terra',
         prompt:settings.prompt||ORDER_AI_CLIENT_DEFAULT_PROMPT
       }
     };
   }
   if(action==='saveOrderAiSettings'){
-    const model=String(payload.model||'gpt-5-mini').trim();
+    const model=String(payload.model||'gpt-6.1-terra').trim();
     const prompt=String(payload.prompt||'').trim();
     if(!prompt)return {ok:false,error:'프롬프트를 입력해주세요.'};
     await upsertModule('order_ai_settings',{
@@ -4367,9 +4367,9 @@ async function apiDispatch(action,payload={}){
     const settingRows=await selectModule('order_ai_settings',{companyCode});
     const settingRow=(settingRows||[]).find(r=>String(r.record_id||'')==='ORDER_AI_SETTINGS')||(settingRows||[])[0];
     const saved=settingRow&&settingRow.payload?settingRow.payload:{};
-    const configuredModel=String(saved.model||'gpt-5-mini').trim();
-    const allowedModels=['gpt-5-mini','gpt-5','gpt-4.1-mini','gpt-4.1'];
-    const model=allowedModels.includes(configuredModel)?configuredModel:'gpt-5-mini';
+    const configuredModel=String(saved.model||'gpt-6.1-terra').trim();
+    const allowedModels=['gpt-6.1-terra','gpt-6.2-sol','gpt-6-luna'];
+    const model=allowedModels.includes(configuredModel)?configuredModel:'gpt-6.1-terra';
     const prompt=String(saved.prompt||ORDER_AI_CLIENT_DEFAULT_PROMPT).trim()||ORDER_AI_CLIENT_DEFAULT_PROMPT;
     const sessionResult=await sb.auth.getSession();
     const accessToken=sessionResult&&sessionResult.data&&sessionResult.data.session
@@ -11185,14 +11185,14 @@ async function renderOrderAiAdminSettings(main){
     if(!response||response.ok===false)throw new Error(response&&response.error||'설정을 불러오지 못했습니다');
     settings=response.settings||response||{};
     if(!String(settings.prompt||'').trim())settings.prompt=ORDER_AI_CLIENT_DEFAULT_PROMPT;
-    if(!String(settings.model||'').trim())settings.model='gpt-5-mini';
+    if(!String(settings.model||'').trim())settings.model='gpt-6.1-terra';
   }catch(e){
     main.innerHTML=`<div class="topbar"><h1>AI 발주 설정</h1></div><div class="card empty-state">⚠️ ${maintEsc(e.message||e)}</div>`;
     return;
   }
   main.innerHTML=`<div class="topbar"><div><h1>AI 발주 설정</h1><div class="sub">관리자 전용 · 발주메시지 분석 규칙을 관리합니다</div></div></div>
     <div class="card" style="background:#F7FAFF"><h2><span class="dot"></span>OpenAI 연결 설정</h2><div class="hint" style="line-height:1.8">API 키는 이 화면에서 입력하지 않습니다. Apps Script의 스크립트 속성 <b>OPENAI_API_KEY</b>에만 보관합니다.</div></div>
-    <div class="card"><h2><span class="dot"></span>AI 발주메시지 분석</h2><div class="maint-field" style="max-width:520px"><label>OpenAI 모델</label><input id="orderAiModel" value="${maintEsc(settings.model||'gpt-5-mini')}" spellcheck="false"><small>기본값: gpt-5-mini</small></div>
+    <div class="card"><h2><span class="dot"></span>AI 발주메시지 분석</h2><div class="maint-field" style="max-width:520px"><label>OpenAI 모델</label><input id="orderAiModel" value="${maintEsc(settings.model||'gpt-6.1-terra')}" spellcheck="false"><small>기본값: gpt-6.1-terra</small></div>
     <div class="maint-field" style="margin-top:16px"><label>발주메시지 분석 프롬프트</label><textarea id="orderAiPrompt" style="width:100%;min-height:520px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:1.6;box-sizing:border-box">${maintEsc(settings.prompt||'')}</textarea><small id="orderAiPromptCount">${String(settings.prompt||'').length.toLocaleString()} / 20,000자</small></div>
     <div class="actions" style="justify-content:space-between"><button class="btn ghost" id="orderAiReset">기본 프롬프트로 초기화</button><button class="btn" id="orderAiSave">설정 저장</button></div></div>`;
   const prompt=document.getElementById('orderAiPrompt'),count=document.getElementById('orderAiPromptCount');
@@ -11208,9 +11208,9 @@ async function renderOrderAiAdminSettings(main){
     if(!confirm('저장된 프롬프트와 모델을 기본값으로 초기화할까요?'))return;
     const btn=document.getElementById('orderAiReset');btn.disabled=true;btn.textContent='초기화 중...';
     try{
-      const r=await apiPost('saveOrderAiSettings',{model:'gpt-5.6-luna',prompt:ORDER_AI_CLIENT_DEFAULT_PROMPT});
+      const r=await apiPost('saveOrderAiSettings',{model:'gpt-6.1-terra',prompt:ORDER_AI_CLIENT_DEFAULT_PROMPT});
       if(r&&r.ok===false)throw new Error(r.error||'초기화 실패');
-      document.getElementById('orderAiModel').value='gpt-5.6-luna';
+      document.getElementById('orderAiModel').value='gpt-6.1-terra';
       prompt.value=ORDER_AI_CLIENT_DEFAULT_PROMPT;
       count.textContent=prompt.value.length.toLocaleString()+' / 20,000자';
       toast('상세 기본 프롬프트를 저장했습니다');

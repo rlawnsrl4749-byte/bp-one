@@ -24,8 +24,8 @@ function outputText(data) {
 
 function allowedModel(value) {
   const requested = String(value || '').trim();
-  const allowed = new Set(['gpt-5-mini', 'gpt-5', 'gpt-4.1-mini', 'gpt-4.1']);
-  return allowed.has(requested) ? requested : 'gpt-5-mini';
+  const allowed = new Set(['gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6-luna']);
+  return allowed.has(requested) ? requested : 'gpt-6.1-terra';
 }
 
 async function readJsonBody(req) {

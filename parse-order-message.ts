@@ -23,8 +23,8 @@ function extractOutputText(data: any): string {
 
 function normalizeModel(value: unknown): string {
   const model = String(value || '').trim()
-  const allowed = new Set(['gpt-5-mini', 'gpt-5', 'gpt-4.1-mini', 'gpt-4.1'])
-  return allowed.has(model) ? model : 'gpt-5-mini'
+  const allowed = new Set(['gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6-luna'])
+  return allowed.has(model) ? model : 'gpt-6.1-terra'
 }
 
 Deno.serve(async (req) => {

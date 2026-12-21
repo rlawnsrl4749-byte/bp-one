@@ -4,11 +4,17 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
-const token = process.env.VERCEL_TOKEN, team = process.env.VERCEL_TEAM_ID, id = process.env.DEPLOYMENT_ID;
+const token = process.env.VERCEL_TOKEN, team = process.env.VERCEL_TEAM_ID;
+let id = process.env.DEPLOYMENT_ID;
 if (!token || !team || !id) throw new Error('VERCEL_TOKEN / VERCEL_TEAM_ID / DEPLOYMENT_ID 필요');
 const api = (p) => `https://api.vercel.com${p}${p.includes('?') ? '&' : '?'}teamId=${team}`;
 const headers = { Authorization: `Bearer ${token}` };
 
+if (id && !id.startsWith('dpl_')) { // 주소(예: bluepine-eight.vercel.app)로 지정하면 배포 ID로 변환
+  const r = await fetch(api(`/v13/deployments/${encodeURIComponent(id)}`), { headers });
+  if (!r.ok) throw new Error(`배포 조회 실패 ${r.status} ${await r.text()}`);
+  const d = await r.json(); console.log(`주소 ${id} → 배포 ${d.id} (${d.url})`); id = d.id;
+}
 const treeRes = await fetch(api(`/v6/deployments/${id}/files`), { headers });
 if (!treeRes.ok) throw new Error(`파일 목록 실패 ${treeRes.status} ${await treeRes.text()}`);
 const tree = await treeRes.json();

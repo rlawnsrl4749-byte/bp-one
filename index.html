@@ -3649,11 +3649,17 @@ async function selectModule(module,payload={}){
     payload:hydrated[index]||row.payload
   }));
 }
+// 새 기록에 번호가 없으면 날짜가 번호가 되어 같은 날 두 번째 기록이 앞 기록을 덮어쓰던 문제 방지 (v187)
+const BPONE_AUTO_ID_MODULES=new Set(['logistics_cost','claim','quality_check','microbe_test','return','material_purchase','delivery_note','board_post','approval','price_history','maintenance_task','maintenance_equipment','maintenance_plan']);
 async function upsertModule(module,rec,companyCode){
   rec=Object.assign({},rec||{});
   if(module==='month_closing'){
     if(!/^\d{4}-\d{2}$/.test(String(rec.month||''))||!['production','shipment','outsource','material','inventory'].includes(rec.domain))throw new Error('마감월과 업무구분을 확인해주세요.');
     rec.id='MC|'+rec.month+'|'+rec.domain;
+  }
+  if(!rec.id&&!rec.recordId&&!rec.record_id&&BPONE_AUTO_ID_MODULES.has(module)){
+    rec.id=module.toUpperCase().replace(/[^A-Z]/g,'').slice(0,6)+'-'+Date.now().toString(36).toUpperCase()+'-'+Math.random().toString(36).slice(2,8).toUpperCase();
+    rec.recordId=rec.id;
   }
   const provisionalId=recordId(rec);
   rec=await bponeUploadFilesDeep(rec,{
@@ -30564,6 +30570,259 @@ renderMaterialProductUsageCostV184=async function(main){
 };
 // END MATERIAL ISSUE V1
 render();
+// ---- v187: 별도 <script>에 있어 본 프로그램 함수를 찾지 못하던 알림 종·물류원가 v186 보정을 본 프로그램 안으로 이동 ----
+if('serviceWorker' in navigator){
+  window.addEventListener('load', function(){
+    navigator.serviceWorker.register('./service-worker.js').catch(function(){});
+  });
+}
+
+/* maintenance print buttons are bound directly in each page renderer */
+
+
+/* obsolete maintenance delete observer removed */
+
+
+window.addEventListener('resize',()=>setTimeout(bpPositionNotificationBell,50));
+let bpBellRestoreTimer=null;
+function bpRestoreNotificationBell(){
+  clearTimeout(bpBellRestoreTimer);
+  bpBellRestoreTimer=setTimeout(()=>{
+    if(!document.getElementById('bpNotificationBell')){
+      bpEnsureNotificationBell();
+    }else{
+      bpPositionNotificationBell();
+    }
+  },80);
+}
+const bpBellPlacementObserver=new MutationObserver(bpRestoreNotificationBell);
+document.addEventListener('DOMContentLoaded',()=>{
+  bpBellPlacementObserver.observe(document.body,{childList:true,subtree:true});
+  setTimeout(bpRestoreNotificationBell,500);
+});
+window.addEventListener('load',()=>setTimeout(bpRestoreNotificationBell,800));
+
+
+
+// ---------------- v186 화인산업 직접운송·재고이동 분리 및 품목 정규화 ----------------
+function logisticsAllocationIsHwainV186(record){
+  const code=String(record&&record.providerCode||'').trim();
+  const name=String(record&&record.providerName||'').replace(/\s/g,'').trim();
+  return code==='LOG-001'||name==='화인산업'||name==='화인운수';
+}
+
+function logisticsAllocationItemNormV186(value){
+  return String(value||'')
+    .normalize('NFKC')
+    .replace(/[◆◇■□●○★☆�]/g,'')
+    .replace(/[^0-9A-Za-z가-힣.]/g,'')
+    .toUpperCase();
+}
+
+function logisticsAllocationItemSignatureV186(value){
+  const text=String(value||'').normalize('NFKC');
+  const brand=/이마트|이프레소|EMART/i.test(text)?'EMART'
+    :/CU|델라페/i.test(text)?'CU'
+    :/푸른/i.test(text)?'BLUE'
+    :'';
+  const weight=(text.match(/(?:3\.3|2\.5|2|1|0\.8|800|400|230|180)\s*(?:KG|G)/i)||[])[0]||'';
+  const normalizedWeight=String(weight).replace(/\s/g,'').toUpperCase();
+  const venti=/벤티/i.test(text)?'VENTI':'';
+  return [brand,normalizedWeight,venti].filter(Boolean).join('|');
+}
+
+function logisticsAllocationResolveMasterItemV186(name,cfg){
+  const items=(cfg&&cfg.items||[]).filter(x=>x&&x.active!==false&&x.name);
+  const raw=String(name||'').trim();
+  if(!raw)return null;
+
+  let item=items.find(x=>String(x.name)===raw);
+  if(item)return item;
+
+  const normalized=logisticsAllocationItemNormV186(raw);
+  item=items.find(x=>logisticsAllocationItemNormV186(x.name)===normalized);
+  if(item)return item;
+
+  const signature=logisticsAllocationItemSignatureV186(raw);
+  if(signature){
+    const matches=items.filter(x=>logisticsAllocationItemSignatureV186(x.name)===signature);
+    if(matches.length===1)return matches[0];
+  }
+  return null;
+}
+
+logisticsAllocationDirectRowsV185=function(records,month){
+  return (records||[]).filter(record=>
+    record&&
+    record.month===month&&
+    record.costType==='TRANSPORT'&&
+    record.sourceType!=='MONTHLY_ALLOCATION'&&
+    logisticsAllocationIsHwainV186(record)&&
+    !logisticsAllocationInventoryMoveV185(record)
+  );
+};
+
+logisticsAllocationAutoInventoryAmountV185=function(records,month){
+  return Math.round((records||[])
+    .filter(record=>
+      record&&
+      record.month===month&&
+      record.costType==='TRANSPORT'&&
+      record.sourceType!=='MONTHLY_ALLOCATION'&&
+      logisticsAllocationIsHwainV186(record)&&
+      logisticsAllocationInventoryMoveV185(record)
+    )
+    .reduce((sum,record)=>sum+(+record.supplyAmount||0),0));
+};
+
+logisticsAllocationShipmentLinesV185=function(month,cfg,records){
+  const range=logisticsAllocationRangeV185(month);
+  const channels=(cfg.channelDefs||[]).filter(x=>x.active!==false);
+  const out=[];
+  const unknown=new Map();
+
+  (records||[])
+    .filter(record=>record.date>=range.start&&record.date<=range.end)
+    .forEach(record=>{
+      (record.outItems||[]).forEach(row=>{
+        const item=logisticsAllocationResolveMasterItemV186(row.name,cfg);
+        if(!item){
+          const name=String(row.name||'품목명 없음');
+          unknown.set(name,(unknown.get(name)||0)+1);
+          return;
+        }
+
+        channels.forEach(channel=>{
+          const qty=+row[channel.name]||0;
+          if(!(qty>0))return;
+
+          const meta=logisticsAllocationChannelMetaV185(channel,cfg);
+          const plt=+toPlt(item.name,qty,cfg)||0;
+
+          out.push({
+            date:record.date,
+            channelCode:meta.channelCode,
+            channelName:meta.channelName,
+            groupCode:meta.groupCode,
+            groupName:meta.groupName,
+            centerName:meta.centerName,
+            unicore:meta.unicore,
+            direct:meta.direct,
+            itemCode:item.code||item.name,
+            itemName:item.name,
+            productGroup:logisticsAllocationProductGroupV185(item),
+            qtyEa:qty,
+            qtyPlt:plt,
+            boxEa:+item.boxEa||0,
+            palletEa:+cfg.palletEa?.[item.name]||+item.palletEa||0
+          });
+        });
+      });
+    });
+
+  window.__bpLogisticsUnknownShipmentItemsV186=[...unknown.entries()]
+    .map(([name,count])=>({name,count}));
+  return out;
+};
+
+logisticsAllocationRecordLinesV185=function(record,shipmentLines,cfg){
+  if(Array.isArray(record.shipmentItems)&&record.shipmentItems.some(x=>(+x.palletQty||0)>0)){
+    const group=record.category&&record.category!=='재고이동'
+      ?logisticsAllocationInferGroupV185(record.category)
+      :logisticsAllocationInferGroupV185(record.centerName||record.destination);
+    const center=record.centerName||record.destination||record.routeText||'직접운송';
+
+    const mapped=record.shipmentItems
+      .filter(x=>(+x.palletQty||0)>0)
+      .map(x=>{
+        const item=logisticsAllocationResolveMasterItemV186(x.item,cfg);
+        if(!item)return null;
+        return {
+          date:record.date,
+          channelCode:record.channelCode||'',
+          channelName:center,
+          groupCode:group,
+          groupName:(LOGISTICS_ALLOCATION_GROUPS_V185.find(g=>g.code===group)||{}).name||group,
+          centerName:center,
+          unicore:false,
+          direct:true,
+          itemCode:item.code||item.name,
+          itemName:item.name,
+          productGroup:logisticsAllocationProductGroupV185(item),
+          qtyEa:+x.qtyEa||0,
+          qtyPlt:+x.palletQty||0,
+          boxEa:+item.boxEa||0,
+          palletEa:+cfg.palletEa?.[item.name]||+item.palletEa||0
+        };
+      })
+      .filter(Boolean);
+
+    if(mapped.length)return mapped;
+  }
+
+  const center=record.centerName||record.destination||'';
+  const norm=logisticsAllocationNormV185(center);
+  const group=logisticsAllocationInferGroupV185(record.category||center);
+
+  let lines=shipmentLines.filter(x=>norm&&logisticsAllocationNormV185(x.centerName)===norm);
+  if(!lines.length&&norm){
+    lines=shipmentLines.filter(x=>
+      logisticsAllocationNormV185(x.centerName).includes(norm)||
+      norm.includes(logisticsAllocationNormV185(x.centerName))
+    );
+  }
+  if(!lines.length&&group!=='OTHER'){
+    lines=shipmentLines.filter(x=>x.groupCode===group);
+  }
+  return lines.length?lines:shipmentLines;
+};
+
+const renderLogisticsAllocationResultBaseV186=renderLogisticsAllocationResultV185;
+renderLogisticsAllocationResultV185=async function(main){
+  const cfg=await loadConfig();
+  const validItemCodes=new Set((cfg.items||[])
+    .filter(x=>x.active!==false)
+    .flatMap(x=>[String(x.code||''),String(x.name||'')])
+    .filter(Boolean));
+
+  if(state.logisticsAllocationItem&&!validItemCodes.has(String(state.logisticsAllocationItem))){
+    state.logisticsAllocationItem='';
+  }
+
+  await renderLogisticsAllocationResultBaseV186(main);
+
+  const page=main.querySelector('.logistics-allocation-page');
+  if(!page)return;
+
+  const month=state.logisticsAllocationMonth||todayStr().slice(0,7);
+  const unknown=window.__bpLogisticsUnknownShipmentItemsV186||[];
+  const topbar=page.querySelector('.logistics-page-head,.topbar');
+
+  if(topbar&&!page.querySelector('.lg-source-rule-v186')){
+    topbar.insertAdjacentHTML('afterend',`
+      <div class="logistics-allocation-note lg-source-rule-v186">
+        <b>${maintEsc(month)} 직접운송비 집계기준</b> ·
+        화인산업 물류운송 원장 중 <b>재고이동을 제외한 공급가액</b>을 직접운송비로 사용하고,
+        재고이동으로 분류된 화인산업 금액은 <b>재고이동비</b>로 별도 집계합니다.
+      </div>
+    `);
+  }
+
+  if(unknown.length&&!page.querySelector('.lg-unknown-items-v186')){
+    const note=document.createElement('div');
+    note.className='logistics-allocation-note lg-unknown-items-v186';
+    note.style.borderColor='#e2b86e';
+    note.style.background='#fff9ed';
+    note.innerHTML=`<b>품목마스터 미등록 출고 제외</b> · ${unknown
+      .slice(0,8)
+      .map(x=>`${maintEsc(x.name)} ${x.count}건`)
+      .join(' · ')}
+      ${unknown.length>8?` 외 ${unknown.length-8}개`:''}`;
+    const filter=page.querySelector('.filter-toolbar');
+    if(filter)filter.after(note);
+  }
+};
+
 })();
 </script>
 <style>
@@ -31382,260 +31641,6 @@ html[data-theme="dark"] .status-pill{background:#20304a!important;color:#cfe1ff!
 }
 </style>
 
-<script>
-if('serviceWorker' in navigator){
-  window.addEventListener('load', function(){
-    navigator.serviceWorker.register('./service-worker.js').catch(function(){});
-  });
-}
-
-/* maintenance print buttons are bound directly in each page renderer */
-
-
-/* obsolete maintenance delete observer removed */
-
-
-window.addEventListener('resize',()=>setTimeout(bpPositionNotificationBell,50));
-let bpBellRestoreTimer=null;
-function bpRestoreNotificationBell(){
-  clearTimeout(bpBellRestoreTimer);
-  bpBellRestoreTimer=setTimeout(()=>{
-    if(!document.getElementById('bpNotificationBell')){
-      bpEnsureNotificationBell();
-    }else{
-      bpPositionNotificationBell();
-    }
-  },80);
-}
-const bpBellPlacementObserver=new MutationObserver(bpRestoreNotificationBell);
-document.addEventListener('DOMContentLoaded',()=>{
-  bpBellPlacementObserver.observe(document.body,{childList:true,subtree:true});
-  setTimeout(bpRestoreNotificationBell,500);
-});
-window.addEventListener('load',()=>setTimeout(bpRestoreNotificationBell,800));
-
-
-
-// ---------------- v186 화인산업 직접운송·재고이동 분리 및 품목 정규화 ----------------
-function logisticsAllocationIsHwainV186(record){
-  const code=String(record&&record.providerCode||'').trim();
-  const name=String(record&&record.providerName||'').replace(/\s/g,'').trim();
-  return code==='LOG-001'||name==='화인산업'||name==='화인운수';
-}
-
-function logisticsAllocationItemNormV186(value){
-  return String(value||'')
-    .normalize('NFKC')
-    .replace(/[◆◇■□●○★☆�]/g,'')
-    .replace(/[^0-9A-Za-z가-힣.]/g,'')
-    .toUpperCase();
-}
-
-function logisticsAllocationItemSignatureV186(value){
-  const text=String(value||'').normalize('NFKC');
-  const brand=/이마트|이프레소|EMART/i.test(text)?'EMART'
-    :/CU|델라페/i.test(text)?'CU'
-    :/푸른/i.test(text)?'BLUE'
-    :'';
-  const weight=(text.match(/(?:3\.3|2\.5|2|1|0\.8|800|400|230|180)\s*(?:KG|G)/i)||[])[0]||'';
-  const normalizedWeight=String(weight).replace(/\s/g,'').toUpperCase();
-  const venti=/벤티/i.test(text)?'VENTI':'';
-  return [brand,normalizedWeight,venti].filter(Boolean).join('|');
-}
-
-function logisticsAllocationResolveMasterItemV186(name,cfg){
-  const items=(cfg&&cfg.items||[]).filter(x=>x&&x.active!==false&&x.name);
-  const raw=String(name||'').trim();
-  if(!raw)return null;
-
-  let item=items.find(x=>String(x.name)===raw);
-  if(item)return item;
-
-  const normalized=logisticsAllocationItemNormV186(raw);
-  item=items.find(x=>logisticsAllocationItemNormV186(x.name)===normalized);
-  if(item)return item;
-
-  const signature=logisticsAllocationItemSignatureV186(raw);
-  if(signature){
-    const matches=items.filter(x=>logisticsAllocationItemSignatureV186(x.name)===signature);
-    if(matches.length===1)return matches[0];
-  }
-  return null;
-}
-
-logisticsAllocationDirectRowsV185=function(records,month){
-  return (records||[]).filter(record=>
-    record&&
-    record.month===month&&
-    record.costType==='TRANSPORT'&&
-    record.sourceType!=='MONTHLY_ALLOCATION'&&
-    logisticsAllocationIsHwainV186(record)&&
-    !logisticsAllocationInventoryMoveV185(record)
-  );
-};
-
-logisticsAllocationAutoInventoryAmountV185=function(records,month){
-  return Math.round((records||[])
-    .filter(record=>
-      record&&
-      record.month===month&&
-      record.costType==='TRANSPORT'&&
-      record.sourceType!=='MONTHLY_ALLOCATION'&&
-      logisticsAllocationIsHwainV186(record)&&
-      logisticsAllocationInventoryMoveV185(record)
-    )
-    .reduce((sum,record)=>sum+(+record.supplyAmount||0),0));
-};
-
-logisticsAllocationShipmentLinesV185=function(month,cfg,records){
-  const range=logisticsAllocationRangeV185(month);
-  const channels=(cfg.channelDefs||[]).filter(x=>x.active!==false);
-  const out=[];
-  const unknown=new Map();
-
-  (records||[])
-    .filter(record=>record.date>=range.start&&record.date<=range.end)
-    .forEach(record=>{
-      (record.outItems||[]).forEach(row=>{
-        const item=logisticsAllocationResolveMasterItemV186(row.name,cfg);
-        if(!item){
-          const name=String(row.name||'품목명 없음');
-          unknown.set(name,(unknown.get(name)||0)+1);
-          return;
-        }
-
-        channels.forEach(channel=>{
-          const qty=+row[channel.name]||0;
-          if(!(qty>0))return;
-
-          const meta=logisticsAllocationChannelMetaV185(channel,cfg);
-          const plt=+toPlt(item.name,qty,cfg)||0;
-
-          out.push({
-            date:record.date,
-            channelCode:meta.channelCode,
-            channelName:meta.channelName,
-            groupCode:meta.groupCode,
-            groupName:meta.groupName,
-            centerName:meta.centerName,
-            unicore:meta.unicore,
-            direct:meta.direct,
-            itemCode:item.code||item.name,
-            itemName:item.name,
-            productGroup:logisticsAllocationProductGroupV185(item),
-            qtyEa:qty,
-            qtyPlt:plt,
-            boxEa:+item.boxEa||0,
-            palletEa:+cfg.palletEa?.[item.name]||+item.palletEa||0
-          });
-        });
-      });
-    });
-
-  window.__bpLogisticsUnknownShipmentItemsV186=[...unknown.entries()]
-    .map(([name,count])=>({name,count}));
-  return out;
-};
-
-logisticsAllocationRecordLinesV185=function(record,shipmentLines,cfg){
-  if(Array.isArray(record.shipmentItems)&&record.shipmentItems.some(x=>(+x.palletQty||0)>0)){
-    const group=record.category&&record.category!=='재고이동'
-      ?logisticsAllocationInferGroupV185(record.category)
-      :logisticsAllocationInferGroupV185(record.centerName||record.destination);
-    const center=record.centerName||record.destination||record.routeText||'직접운송';
-
-    const mapped=record.shipmentItems
-      .filter(x=>(+x.palletQty||0)>0)
-      .map(x=>{
-        const item=logisticsAllocationResolveMasterItemV186(x.item,cfg);
-        if(!item)return null;
-        return {
-          date:record.date,
-          channelCode:record.channelCode||'',
-          channelName:center,
-          groupCode:group,
-          groupName:(LOGISTICS_ALLOCATION_GROUPS_V185.find(g=>g.code===group)||{}).name||group,
-          centerName:center,
-          unicore:false,
-          direct:true,
-          itemCode:item.code||item.name,
-          itemName:item.name,
-          productGroup:logisticsAllocationProductGroupV185(item),
-          qtyEa:+x.qtyEa||0,
-          qtyPlt:+x.palletQty||0,
-          boxEa:+item.boxEa||0,
-          palletEa:+cfg.palletEa?.[item.name]||+item.palletEa||0
-        };
-      })
-      .filter(Boolean);
-
-    if(mapped.length)return mapped;
-  }
-
-  const center=record.centerName||record.destination||'';
-  const norm=logisticsAllocationNormV185(center);
-  const group=logisticsAllocationInferGroupV185(record.category||center);
-
-  let lines=shipmentLines.filter(x=>norm&&logisticsAllocationNormV185(x.centerName)===norm);
-  if(!lines.length&&norm){
-    lines=shipmentLines.filter(x=>
-      logisticsAllocationNormV185(x.centerName).includes(norm)||
-      norm.includes(logisticsAllocationNormV185(x.centerName))
-    );
-  }
-  if(!lines.length&&group!=='OTHER'){
-    lines=shipmentLines.filter(x=>x.groupCode===group);
-  }
-  return lines.length?lines:shipmentLines;
-};
-
-const renderLogisticsAllocationResultBaseV186=renderLogisticsAllocationResultV185;
-renderLogisticsAllocationResultV185=async function(main){
-  const cfg=await loadConfig();
-  const validItemCodes=new Set((cfg.items||[])
-    .filter(x=>x.active!==false)
-    .flatMap(x=>[String(x.code||''),String(x.name||'')])
-    .filter(Boolean));
-
-  if(state.logisticsAllocationItem&&!validItemCodes.has(String(state.logisticsAllocationItem))){
-    state.logisticsAllocationItem='';
-  }
-
-  await renderLogisticsAllocationResultBaseV186(main);
-
-  const page=main.querySelector('.logistics-allocation-page');
-  if(!page)return;
-
-  const month=state.logisticsAllocationMonth||todayStr().slice(0,7);
-  const unknown=window.__bpLogisticsUnknownShipmentItemsV186||[];
-  const topbar=page.querySelector('.logistics-page-head,.topbar');
-
-  if(topbar&&!page.querySelector('.lg-source-rule-v186')){
-    topbar.insertAdjacentHTML('afterend',`
-      <div class="logistics-allocation-note lg-source-rule-v186">
-        <b>${maintEsc(month)} 직접운송비 집계기준</b> ·
-        화인산업 물류운송 원장 중 <b>재고이동을 제외한 공급가액</b>을 직접운송비로 사용하고,
-        재고이동으로 분류된 화인산업 금액은 <b>재고이동비</b>로 별도 집계합니다.
-      </div>
-    `);
-  }
-
-  if(unknown.length&&!page.querySelector('.lg-unknown-items-v186')){
-    const note=document.createElement('div');
-    note.className='logistics-allocation-note lg-unknown-items-v186';
-    note.style.borderColor='#e2b86e';
-    note.style.background='#fff9ed';
-    note.innerHTML=`<b>품목마스터 미등록 출고 제외</b> · ${unknown
-      .slice(0,8)
-      .map(x=>`${maintEsc(x.name)} ${x.count}건`)
-      .join(' · ')}
-      ${unknown.length>8?` 외 ${unknown.length-8}개`:''}`;
-    const filter=page.querySelector('.filter-toolbar');
-    if(filter)filter.after(note);
-  }
-};
-
-</script>
 
 <style id="bpV182LogisticsMobileFinal">
 @media screen and (max-width:760px){

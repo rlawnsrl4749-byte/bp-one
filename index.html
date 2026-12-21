@@ -30048,7 +30048,7 @@ function hrv1Roster(model,month){
 }
 function hrv1Sum(map){return Object.values(map||{}).reduce((sum,value)=>sum+hrv1CellHours(value),0);}
 function hrv1CalculatedTotals(record){
-  const rawBase=hrv1Sum(record.기본),shortLeave=hrv1Sum(record['조퇴/외출/지각']),base=Math.max(0,rawBase-shortLeave),over=hrv1Sum(record.연장),night=hrv1Sum(record.심야),special=hrv1Sum(record.특근),specialOver=hrv1Sum(record.특근잔업);
+  const rawBase=hrv1Sum(record.기본),shortLeave=hrv1Sum(record['조퇴/외출/지각']),base=rawBase,over=hrv1Sum(record.연장),night=hrv1Sum(record.심야),special=hrv1Sum(record.특근),specialOver=hrv1Sum(record.특근잔업);
   return{rawBase,base,over,night,special,specialOver,shortLeave,grand:base+over+night+special+specialOver};
 }
 function hrv1ExportAttendanceExcel(model,month,list){
@@ -30344,7 +30344,7 @@ function hrv1CostRow(model,employee,months){
     if(record){
       const rec=Object.fromEntries(HRV1_TYPES.map(type=>[type,record[type]||{}])),stats=hrv1RecordStats(model,rec),v2=month>=v2From;
       HRV1_TYPES.forEach(type=>out.hours[type]+=hrv1Sum(rec[type]));
-      let baseHours=Math.max(0,stats.rawBase-stats.shortLeave),specialHours=stats.special;
+      let baseHours=stats.rawBase,specialHours=stats.special;
       if(v2&&model.dispatchPaid===false){baseHours=Math.max(0,baseHours-stats.dispatchBase);specialHours=Math.max(0,specialHours-stats.dispatchSpecial);}
       out.netBaseHours+=baseHours;
       out.base+=baseHours*hourly;

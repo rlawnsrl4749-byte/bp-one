@@ -1318,69 +1318,6 @@ html[data-theme="dark"] .production-labor-help{background:#17253a;color:#d6e3f5}
 }
 
 
-/* 알림 종 위치: PC 우측 하단 / 모바일 하단 메뉴 위 */
-#bpNotificationBell{
-  width:48px;
-  height:48px;
-  border-radius:50%;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  background:#173b6d !important;
-  color:#fff !important;
-  box-shadow:0 8px 24px rgba(0,0,0,.28);
-}
-#bpNotificationBell:hover{transform:translateY(-1px)}
-@media(max-width:768px){
-  #bpNotificationBell{
-    right:14px !important;
-    bottom:86px !important;
-    width:46px;
-    height:46px;
-  }
-  #bpNotificationPanel{
-    right:10px !important;
-    left:10px !important;
-    bottom:142px !important;
-    width:auto !important;
-    max-height:58vh !important;
-  }
-}
-
-
-/* 알림 종: 회사명/로고 영역 우측 배치 */
-#bpNotificationBell{
-  width:42px;
-  height:42px;
-  border-radius:50%;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  background:transparent !important;
-  color:inherit !important;
-  box-shadow:none !important;
-  margin-left:auto !important;
-}
-#bpNotificationBell:hover{
-  background:rgba(255,255,255,.08) !important;
-}
-#bpNotificationBadge{
-  right:-2px !important;
-  top:-2px !important;
-}
-@media(max-width:768px){
-  #bpNotificationBell{
-    width:40px !important;
-    height:40px !important;
-    padding:4px 8px !important;
-  }
-  #bpNotificationPanel{
-    width:calc(100vw - 20px) !important;
-    left:10px !important;
-    right:10px !important;
-    max-height:62vh !important;
-  }
-}
 
 
 /* 로그인 화면 전체 너비 복구 */
@@ -1393,9 +1330,6 @@ body:not(.app-ready) #loginScreen,
   max-width:none !important;
 }
 
-#bpNotificationBellSlot{
-  pointer-events:auto;
-}
 
 
 /* 설비보전 인쇄 버튼 표시 보정 */
@@ -4010,7 +3944,6 @@ async function apiDispatch(action,payload={}){
         p_title:String(normalized.title||normalized.equipmentName||'설비보전 요청'),
         p_message:String(normalized.description||normalized.requestContent||'신규 설비보전 요청이 등록되었습니다.')
       });
-      if(typeof bpRefreshNotificationBell==='function')setTimeout(bpRefreshNotificationBell,300);
     }catch(notificationError){
       console.warn('설비보전 알림 생성 실패',notificationError);
     }
@@ -4336,7 +4269,6 @@ async function apiDispatch(action,payload={}){
           p_title:String(record.title||record.equipmentName||record.area||'설비보전 요청'),
           p_message:String(record.requestContent||record.content||record.description||record.note||'신규 설비보전 요청이 등록되었습니다.')
         });
-        setTimeout(bpRefreshNotificationBell,300);
       }catch(notificationError){
         console.warn('설비보전 알림 생성 실패',notificationError);
       }
@@ -6857,303 +6789,7 @@ function addMaintPrintButton(main,type){
 }
 
 
-let bpNotificationPollTimer=null;
-let bpNotificationPanelOpen=false;
-
-
-let bpKnownNotificationIds=null;
-let bpAudioEnabled=false;
-
-function bpEnableNotificationAudio(){
-  bpAudioEnabled=true;
-  try{
-    const Ctx=window.AudioContext||window.webkitAudioContext;
-    if(Ctx){
-      const ctx=new Ctx();
-      const osc=ctx.createOscillator();
-      const gain=ctx.createGain();
-      gain.gain.value=0.0001;
-      osc.connect(gain).connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime+0.02);
-    }
-  }catch(e){}
-}
-
-function bpPlayNotificationSound(){
-  if(!bpAudioEnabled)return;
-  try{
-    const Ctx=window.AudioContext||window.webkitAudioContext;
-    const ctx=new Ctx();
-    const gain=ctx.createGain();
-    gain.connect(ctx.destination);
-    const now=ctx.currentTime;
-    gain.gain.setValueAtTime(0.0001,now);
-    gain.gain.exponentialRampToValueAtTime(0.16,now+0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001,now+0.82);
-
-    const osc1=ctx.createOscillator();
-    osc1.type='sine';
-    osc1.frequency.setValueAtTime(740,now);
-    osc1.connect(gain);
-    osc1.start(now);
-    osc1.stop(now+0.28);
-
-    const osc2=ctx.createOscillator();
-    osc2.type='sine';
-    osc2.frequency.setValueAtTime(980,now+0.34);
-    osc2.connect(gain);
-    osc2.start(now+0.34);
-    osc2.stop(now+0.78);
-  }catch(e){console.warn('알림음 재생 실패',e);}
-}
-
-
-function bpIsAndroidWebView(){
-  const ua=String(navigator.userAgent||'');
-  return /; wv\)/i.test(ua) || /\bwv\b/i.test(ua);
-}
-
-async function bpRequestBrowserNotification(){
-  bpEnableNotificationAudio();
-  if(!('Notification' in window)){
-    toast('이 브라우저는 알림 기능을 지원하지 않습니다.');
-    return;
-  }
-  try{
-    const permission=await Notification.requestPermission();
-    if(permission==='granted'){
-      localStorage.setItem('bpone_notification_permission','granted');
-      toast('휴대폰·브라우저 알림이 허용되었습니다.');
-      new Notification('BP ONE 알림 설정 완료',{
-        body:'설비보전 요청 알림을 받을 수 있습니다.',
-        icon:'./icon-192.png'
-      });
-    }else{
-      toast('알림이 허용되지 않았습니다.');
-    }
-  }catch(e){
-    toast('알림 허용 요청 실패: '+(e.message||e));
-  }
-}
-
-function bpShowSystemNotification(row){
-  if(!row||!('Notification' in window)||Notification.permission!=='granted')return;
-  try{
-    const n=new Notification(row.title||'BP ONE 설비보전 알림',{
-      body:row.message||'신규 설비보전 요청이 등록되었습니다.',
-      icon:'./icon-192.png',
-      tag:'bpone-maintenance-'+(row.id||Date.now()),
-      renotify:true
-    });
-    n.onclick=()=>{
-      window.focus();
-      bpOpenMaintenanceFromNotification();
-      n.close();
-    };
-  }catch(e){console.warn('시스템 알림 표시 실패',e);}
-}
-
-document.addEventListener('click',bpEnableNotificationAudio,{once:true});
-
-async function bpLoadNotifications(limit=30){
-  const {data:userData}=await sb.auth.getUser();
-  const uid=userData&&userData.user&&userData.user.id;
-  if(!uid)return [];
-  const {data,error}=await sb.from('notifications')
-    .select('id,title,message,target_menu,target_record_id,is_read,created_at')
-    .eq('recipient_auth_user_id',uid)
-    .order('created_at',{ascending:false})
-    .limit(limit);
-  if(error){
-    console.warn('알림 조회 실패',error);
-    return [];
-  }
-  return data||[];
-}
-
-async function bpRefreshNotificationBell(){
-  const bell=document.getElementById('bpNotificationBell');
-  const badge=document.getElementById('bpNotificationBadge');
-  if(!bell||!badge)return;
-  const rows=await bpLoadNotifications(100);
-  const unreadRows=rows.filter(x=>!x.is_read);
-  badge.textContent=String(unreadRows.length);
-  badge.style.display=unreadRows.length>0?'inline-flex':'none';
-
-  const currentIds=new Set(unreadRows.map(x=>String(x.id)));
-  if(bpKnownNotificationIds!==null){
-    const newRows=unreadRows.filter(x=>!bpKnownNotificationIds.has(String(x.id)));
-    if(newRows.length){
-      bpPlayNotificationSound();
-      bpShowSystemNotification(newRows[0]);
-    }
-  }
-  bpKnownNotificationIds=currentIds;
-}
-
-async function bpMarkNotificationRead(id){
-  const {error}=await sb.from('notifications')
-    .update({is_read:true,read_at:new Date().toISOString()})
-    .eq('id',id);
-  if(error)console.warn('알림 읽음 처리 실패',error);
-  await bpRefreshNotificationBell();
-}
-
-function bpOpenMaintenanceFromNotification(){
-  const menuCandidates=[
-    document.querySelector('[data-view="maintenance_status"]'),
-    document.querySelector('[data-menu="maintenance_status"]'),
-    [...document.querySelectorAll('button,a')].find(x=>/작업현황/.test(x.textContent||''))
-  ];
-  const target=menuCandidates.find(Boolean);
-  if(target)target.click();
-}
-
-async function bpRenderNotificationPanel(){
-  let panel=document.getElementById('bpNotificationPanel');
-  if(panel){panel.remove();bpNotificationPanelOpen=false;return;}
-  bpNotificationPanelOpen=true;
-  panel=document.createElement('div');
-  panel.id='bpNotificationPanel';
-  panel.style.cssText='position:fixed;width:min(390px,calc(100vw - 24px));max-height:70vh;overflow:auto;background:var(--card,#fff);color:var(--text,#111);border:1px solid var(--line,#ccc);border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.24);z-index:99999;padding:12px';
-  const bellRect=document.getElementById('bpNotificationBell')?.getBoundingClientRect();
-  if(bellRect){
-    panel.style.top=Math.max(58,bellRect.bottom+8)+'px';
-    panel.style.left=Math.max(8,Math.min(window.innerWidth-398,bellRect.right-390))+'px';
-  }else{
-    panel.style.top='58px';
-    panel.style.right='12px';
-  }
-  panel.innerHTML='<div style="padding:16px;text-align:center;color:var(--muted,#777)">알림을 불러오는 중...</div>';
-  document.body.appendChild(panel);
-
-  const rows=await bpLoadNotifications(50);
-  panel.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-    <strong style="font-size:16px">🔔 알림</strong>
-    <div style="display:flex;gap:6px">
-      <button class="btn ghost" id="bpEnableBrowserNotification" style="padding:5px 9px;font-size:12px">알림 허용</button>
-      <button class="btn ghost" id="bpReadAllNotifications" style="padding:5px 9px;font-size:12px">모두 읽음</button>
-    </div>
-  </div>
-  <div>${rows.length?rows.map(x=>`
-    <button data-notification-id="${x.id}" data-notification-menu="${x.target_menu||''}"
-      style="display:block;width:100%;text-align:left;padding:11px;margin:0 0 7px;border:1px solid var(--line,#ddd);border-radius:9px;background:${x.is_read?'var(--panel,#f7f7f7)':'rgba(60,120,255,.12)'};color:inherit;cursor:pointer">
-      <div style="font-weight:700;margin-bottom:4px">${maintPrintEsc?maintPrintEsc(x.title):String(x.title||'')}</div>
-      <div style="font-size:13px;line-height:1.45">${maintPrintEsc?maintPrintEsc(x.message):String(x.message||'')}</div>
-      <div style="font-size:11px;color:var(--muted,#777);margin-top:6px">${new Date(x.created_at).toLocaleString('ko-KR')}</div>
-    </button>`).join(''):'<div style="padding:24px;text-align:center;color:var(--muted,#777)">알림이 없습니다.</div>'}</div>`;
-
-  panel.querySelectorAll('[data-notification-id]').forEach(btn=>{
-    btn.onclick=async()=>{
-      await bpMarkNotificationRead(btn.dataset.notificationId);
-      if(btn.dataset.notificationMenu==='maintenance_status'||btn.dataset.notificationMenu==='maintenance'){
-        bpOpenMaintenanceFromNotification();
-      }
-      panel.remove();
-      bpNotificationPanelOpen=false;
-    };
-  });
-
-  const enableBrowserNotification=panel.querySelector('#bpEnableBrowserNotification');
-  if(enableBrowserNotification){
-    if(bpIsAndroidWebView())enableBrowserNotification.style.display='none';
-    else enableBrowserNotification.onclick=bpRequestBrowserNotification;
-  }
-  const readAll=panel.querySelector('#bpReadAllNotifications');
-  if(readAll)readAll.onclick=async()=>{
-    const {data:userData}=await sb.auth.getUser();
-    const uid=userData&&userData.user&&userData.user.id;
-    if(!uid)return;
-    await sb.from('notifications')
-      .update({is_read:true,read_at:new Date().toISOString()})
-      .eq('recipient_auth_user_id',uid)
-      .eq('is_read',false);
-    await bpRefreshNotificationBell();
-    await bpRenderNotificationPanel();
-  };
-}
-
-
-function bpFindNotificationHost(){
-  // 로그인 전 화면에서는 알림 종을 표시하지 않음
-  const loggedIn=!!(currentUser&&currentSession);
-  if(!loggedIn)return null;
-
-  const sidebar=
-    document.querySelector('.sidebar')||
-    document.querySelector('#sidebar')||
-    document.querySelector('aside');
-
-  if(sidebar){
-    let slot=sidebar.querySelector('#bpNotificationBellSlot');
-    if(!slot){
-      slot=document.createElement('div');
-      slot.id='bpNotificationBellSlot';
-      slot.style.cssText='position:absolute;right:8px;top:8px;z-index:30;display:flex;align-items:center';
-      if(getComputedStyle(sidebar).position==='static')sidebar.style.position='relative';
-      sidebar.appendChild(slot);
-    }
-    return slot;
-  }
-
-  const mobileHeader=
-    document.querySelector('.mobile-header')||
-    document.querySelector('.mobile-topbar')||
-    document.querySelector('.topbar')||
-    document.querySelector('header');
-
-  if(mobileHeader){
-    let slot=mobileHeader.querySelector('#bpNotificationBellSlot');
-    if(!slot){
-      slot=document.createElement('div');
-      slot.id='bpNotificationBellSlot';
-      slot.style.cssText='margin-left:auto;display:flex;align-items:center';
-      mobileHeader.appendChild(slot);
-    }
-    return slot;
-  }
-
-  return null;
-}
-
-function bpPositionNotificationBell(){
-  const bell=document.getElementById('bpNotificationBell');
-  if(!bell)return;
-
-  const host=bpFindNotificationHost();
-  if(!host){
-    bell.remove();
-    return;
-  }
-
-  if(bell.parentElement!==host)host.appendChild(bell);
-}
-
-function bpEnsureNotificationBell(){
-  if(!(currentUser&&currentSession)){
-    const preLoginBell=document.getElementById('bpNotificationBell');
-    if(preLoginBell)preLoginBell.remove();
-    return;
-  }
-  const existing=document.getElementById('bpNotificationBell');
-  if(existing){
-    bpPositionNotificationBell();
-    return;
-  }
-  const bell=document.createElement('button');
-  bell.id='bpNotificationBell';
-  bell.title='알림';
-  bell.style.cssText='position:relative;z-index:20;border:0;background:transparent;color:inherit;font-size:20px;cursor:pointer;padding:6px 10px;margin-left:auto;flex:0 0 auto';
-  bell.innerHTML='🔔<span id="bpNotificationBadge" style="display:none;position:absolute;right:0;top:0;min-width:18px;height:18px;padding:0 4px;align-items:center;justify-content:center;border-radius:20px;background:#e53935;color:#fff;font-size:11px;font-weight:700"></span>';
-  bell.onclick=bpRenderNotificationPanel;
-  document.body.appendChild(bell);
-  bpPositionNotificationBell();
-  bpRefreshNotificationBell();
-  if(!bpNotificationPollTimer)bpNotificationPollTimer=setInterval(bpRefreshNotificationBell,60000);
-}
-
-document.addEventListener('DOMContentLoaded',()=>setTimeout(bpEnsureNotificationBell,1200));
+/* v188: 알림 종(종 버튼·알림창·소리·주기 조회) 기능 삭제 */
 
 
 function bpMaintenanceRecordId(record, modal){
@@ -30583,24 +30219,7 @@ if('serviceWorker' in navigator){
 /* obsolete maintenance delete observer removed */
 
 
-window.addEventListener('resize',()=>setTimeout(bpPositionNotificationBell,50));
-let bpBellRestoreTimer=null;
-function bpRestoreNotificationBell(){
-  clearTimeout(bpBellRestoreTimer);
-  bpBellRestoreTimer=setTimeout(()=>{
-    if(!document.getElementById('bpNotificationBell')){
-      bpEnsureNotificationBell();
-    }else{
-      bpPositionNotificationBell();
-    }
-  },80);
-}
-const bpBellPlacementObserver=new MutationObserver(bpRestoreNotificationBell);
-document.addEventListener('DOMContentLoaded',()=>{
-  bpBellPlacementObserver.observe(document.body,{childList:true,subtree:true});
-  setTimeout(bpRestoreNotificationBell,500);
-});
-window.addEventListener('load',()=>setTimeout(bpRestoreNotificationBell,800));
+/* v188: 알림 종 기능 삭제 */
 
 
 

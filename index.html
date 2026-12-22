@@ -7083,7 +7083,9 @@ function bpFindNotificationHost(){
   const sidebar=
     document.querySelector('.sidebar')||
     document.querySelector('#sidebar')||
-    document.querySelector('aside');
+    document.querySelector('aside')||
+    document.querySelector('#app > .nav')||
+    document.querySelector('.nav');  // v188: 실제 왼쪽 메뉴는 div.nav
 
   if(sidebar){
     let slot=sidebar.querySelector('#bpNotificationBellSlot');
@@ -30586,8 +30588,10 @@ if('serviceWorker' in navigator){
 window.addEventListener('resize',()=>setTimeout(bpPositionNotificationBell,50));
 let bpBellRestoreTimer=null;
 function bpRestoreNotificationBell(){
-  clearTimeout(bpBellRestoreTimer);
+  // v188: 화면 변경이 잦으면 debounce가 계속 밀려 복구가 안 되므로 throttle로 변경
+  if(bpBellRestoreTimer)return;
   bpBellRestoreTimer=setTimeout(()=>{
+    bpBellRestoreTimer=null;
     if(!document.getElementById('bpNotificationBell')){
       bpEnsureNotificationBell();
     }else{

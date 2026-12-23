@@ -3938,16 +3938,7 @@ async function apiDispatch(action,payload={}){
     delete normalized.files;
     delete normalized.removeAttachmentIds;
     const saved=await upsertModule('maintenance_task',normalized,companyCode);
-    try{
-      await sb.rpc('notify_maintenance_request',{
-        p_company_code:companyCode,
-        p_record_id:id,
-        p_title:String(normalized.title||normalized.equipmentName||'설비보전 요청'),
-        p_message:String(normalized.description||normalized.requestContent||'신규 설비보전 요청이 등록되었습니다.')
-      });
-    }catch(notificationError){
-      console.warn('설비보전 알림 생성 실패',notificationError);
-    }
+    /* v191: 설비알림 생성 호출 삭제 */
     return Object.assign({ok:true,id,record:normalized},saved||{});
   }
 
@@ -4263,16 +4254,7 @@ async function apiDispatch(action,payload={}){
       || String(record.status||'').toLowerCase()==='requested'
       || String(record.requestType||'').toLowerCase()==='request';
     if(isNewRequest){
-      try{
-        await sb.rpc('notify_maintenance_request',{
-          p_company_code:companyCode,
-          p_record_id:id,
-          p_title:String(record.title||record.equipmentName||record.area||'설비보전 요청'),
-          p_message:String(record.requestContent||record.content||record.description||record.note||'신규 설비보전 요청이 등록되었습니다.')
-        });
-      }catch(notificationError){
-        console.warn('설비보전 알림 생성 실패',notificationError);
-      }
+      /* v191: 설비알림 생성 호출 삭제 */
     }
     return {ok:true,id};
   }
@@ -6890,7 +6872,7 @@ async function renderUserAdmin(main){
 
   function userRow(u, showApprove){
     const p = u.perms || {prod:false, ship:false, outsource:false, maintenance:false, claim:false, microbeInput:false, microbeView:false,qualityCheck:false,qualityStats:false,returnManage:false,noticeManage:false,shipAmount:false,stockAmount:false,closeManage:false,priceHistory:false,hrAttendance:false,hrCost:false,hrEmployees:false,screenFontSettings:false};
-    const pc=(key,legacy,open=false)=>p[key]!==undefined?!!p[key]:(legacy?p[legacy]!==false:open);
+    const pc=(key,legacy,open=false)=>p[key]!==undefined?!!p[key]:(legacy?!!p[legacy]:open); // v191: 실제 메뉴 권한 계산과 같은 기준
     const companyCodes=Array.isArray(u.companyCodes)&&u.companyCodes.length?u.companyCodes:['BLUEPINE'];
     const companyRoles=u.companyRoles||{},companyAdmin=companyRoles[activeCompanyCode]==='admin';
     const targetAdmin=u.role==='admin'||u.role==='super_admin'||companyAdmin,targetExecutive=u.role==='executive';
@@ -6924,7 +6906,7 @@ async function renderUserAdmin(main){
           <label><input type="checkbox" data-perm="planView" data-user="${u.username}" ${pc('planView',null,true)?'checked':''}> 생산계획조회</label>
           <label><input type="checkbox" data-perm="stockView" data-user="${u.username}" ${pc('stockView',null,true)?'checked':''}> 재고조회</label>
           <label><input type="checkbox" data-perm="shipView" data-user="${u.username}" ${pc('shipView',null,true)?'checked':''}> 출고조회</label>
-          <label><input type="checkbox" data-perm="maintenanceRequest" data-user="${u.username}" ${pc('maintenanceRequest','prod',false)?'checked':''}> 설비보전 생산팀 요청등록</label>
+          <label><input type="checkbox" data-perm="maintenanceRequest" data-user="${u.username}" ${(pc('maintenanceRequest','prod',false)||!!p.maintenance)?'checked':''}> 설비보전 생산팀 요청등록</label>
           <label style="font-size:12.5px;display:flex;align-items:center;gap:5px"><input type="checkbox" data-perm="maintenance" data-user="${u.username}" ${p.maintenance?'checked':''}> 설비보전 오늘 작업·작업현황·예방점검·설비목록</label>
           <label style="font-size:12.5px;display:flex;align-items:center;gap:5px"><input type="checkbox" data-perm="claim" data-user="${u.username}" ${p.claim?'checked':''}> 클레임 입력·CS 접수·접수현황</label>
           <label style="font-size:12.5px;display:flex;align-items:center;gap:5px"><input type="checkbox" data-perm="microbeInput" data-user="${u.username}" ${p.microbeInput?'checked':''}> 미생물 검사입력</label>
@@ -6972,10 +6954,6 @@ async function renderUserAdmin(main){
         <div style="display:flex;gap:6px;align-items:center">
           ${showApprove ? `<button class="btn ghost" data-approve="${u.username}" style="padding:6px 12px;font-size:13px">승인</button>` : ''}
           ${!showApprove&&isAdminUser()?`
-          <label style="display:inline-flex;align-items:center;gap:5px;padding:6px 10px;border:1px solid var(--line);border-radius:7px;font-size:13px;cursor:pointer">
-            <input type="checkbox" data-maint-notify="${u.username}" ${u.maintenanceNotificationEnabled||u.maintenance_notification_enabled?'checked':''}>
-            설비알림 수신
-          </label>
           <button class="btn ghost" data-resetpassword="${u.username}" style="padding:6px 12px;font-size:13px">비밀번호 초기화</button>`:''}
           ${isSuperAdmin()&&!showApprove&&u.role!=='super_admin'?`<button class="btn ghost" data-makesuperadmin="${u.username}" style="padding:6px 12px;font-size:13px">관리자로 지정</button>`:''}
           ${isSuperAdmin()&&!showApprove&&!targetAdmin&&!targetExecutive?`<button class="btn ghost" data-makeexecutive="${u.username}" style="padding:6px 12px;font-size:13px">임원으로 지정</button>`:''}
@@ -7036,32 +7014,7 @@ async function renderUserAdmin(main){
   });
 
   
-  body.querySelectorAll('[data-maint-notify]').forEach(input=>{
-    input.onchange=async()=>{
-      const username=input.dataset.maintNotify;
-      input.disabled=true;
-      try{
-        const {error}=await sb.from('profiles')
-          .update({
-            maintenance_notification_enabled:input.checked,
-            updated_at:new Date().toISOString()
-          })
-          .eq('username',username);
-        if(error)throw error;
-        const user=users.find(x=>String(x.username)===String(username));
-        if(user){
-          user.maintenanceNotificationEnabled=input.checked;
-          user.maintenance_notification_enabled=input.checked;
-        }
-        toast(input.checked?'설비알림 수신자로 지정했습니다.':'설비알림 수신을 해제했습니다.');
-      }catch(e){
-        input.checked=!input.checked;
-        toast('설비알림 설정 실패: '+(e.message||e));
-      }finally{
-        input.disabled=false;
-      }
-    };
-  });
+  // v191: 설비알림 수신 기능 삭제
   body.querySelectorAll('[data-resetpassword]').forEach(btn=>{
     btn.onclick=()=>resetUserPasswordV5(btn.dataset.resetpassword);
   });

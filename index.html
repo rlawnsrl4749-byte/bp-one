@@ -4347,7 +4347,21 @@ async function apiDispatch(action,payload={}){
     sbThrow(signedError,'이미지 URL 생성 실패');
     return {ok:true,file:Object.assign({},uploaded,{url:signed.signedUrl}),url:signed.signedUrl};
   }
-  if(/^setUser|deleteUser$/.test(action))return {ok:false,error:'사용자 관리 기능은 다음 전환 단계에서 연결됩니다.'};
+  if(action==='deleteUser'){
+    // v190: 회원 삭제(가입 거절 포함) 서버 함수 연결
+    if(!isAdminUser())return {ok:false,error:'관리자 권한이 필요합니다.'};
+    const username=String(payload.username||'').trim();
+    if(!username)return {ok:false,error:'사용자를 선택해주세요.'};
+    const {data,error}=await sb.rpc('admin_delete_user_v1',{p_username:username,p_company_code:companyCode});
+    if(error){
+      const raw=String(error.message||error.details||error.hint||'');
+      if(error.code==='PGRST202'||/admin_delete_user_v1|schema cache/i.test(raw))throw new Error('사용자 삭제 서버 기능이 아직 설치되지 않았습니다.');
+      sbThrow(error,'사용자 삭제 실패');
+    }
+    if(!data||data.ok===false)return {ok:false,error:data&&data.error||'사용자 삭제 실패'};
+    return data;
+  }
+  if(/^setUser/.test(action))return {ok:false,error:'지원하지 않는 사용자 관리 기능입니다: '+action};
   if(/Ai|analyze|chat/i.test(action))return {ok:false,error:'AI 기능은 서버 함수 이전 후 사용할 수 있습니다.'};
   console.warn('Supabase 미연결 action:',action,payload);
   return {ok:false,error:'아직 Supabase로 연결되지 않은 기능입니다: '+action};
@@ -4491,7 +4505,9 @@ async function setUserCompaniesApi(username,companyCodes,defaultCompany,companyR
   return apiPost('setUserCompanies',{username,companyCodes,defaultCompany,companyRoles});
 }
 async function deleteUserApi(username){
-  return apiPost('deleteUser', {username});
+  const result=await apiPost('deleteUser', {username});
+  if(!result||result.ok===false||result.error)throw new Error(result&&result.error||'사용자 삭제 실패');
+  return result;
 }
 function setCurrentSession(result){
   const companyCode=result&&result.company&&result.company.code||result&&result.companyCode||selectedLoginCompany;
@@ -6870,6 +6886,7 @@ async function renderUserAdmin(main){
   const approvedStatuses=['approved','active','승인','사용','사용중'];
   const pending = users.filter(u=>pendingStatuses.includes(normalizedUserStatus(u)));
   const approved = users.filter(u=>approvedStatuses.includes(normalizedUserStatus(u)));
+  const inactive = users.filter(u=>!pendingStatuses.includes(normalizedUserStatus(u))&&!approvedStatuses.includes(normalizedUserStatus(u)));
 
   function userRow(u, showApprove){
     const p = u.perms || {prod:false, ship:false, outsource:false, maintenance:false, claim:false, microbeInput:false, microbeView:false,qualityCheck:false,qualityStats:false,returnManage:false,noticeManage:false,shipAmount:false,stockAmount:false,closeManage:false,priceHistory:false,hrAttendance:false,hrCost:false,hrEmployees:false,screenFontSettings:false};
@@ -6880,8 +6897,8 @@ async function renderUserAdmin(main){
     const roleLabel=u.role==='super_admin'?'통합관리자':u.role==='executive'?'임원':targetAdmin?'회사 관리자':'일반';
     const canManageCompanies=isSuperAdmin();
     const companyAccessUI=canManageCompanies?`${Object.values(COMPANY_UI).map(c=>{const companyRole=companyRoles[c.code]||((companyCodes.length===1&&companyCodes[0]===c.code)?u.role:'user'),locked=u.role==='super_admin'||targetExecutive;return `<span style="display:flex;align-items:center;gap:5px;font-size:12.5px"><label style="display:flex;align-items:center;gap:5px"><input type="checkbox" data-company-user="${u.username}" value="${c.code}" ${companyCodes.includes(c.code)?'checked':''} ${locked?'disabled':''}> ${c.name}</label><select data-company-role="${u.username}" data-company-code="${c.code}" ${locked?'disabled':''}><option value="user" ${companyRole!=='admin'?'selected':''}>일반</option><option value="admin" ${companyRole==='admin'?'selected':''}>관리자</option></select></span>`;}).join('')}<label style="font-size:12.5px">기본 회사 <select data-default-company="${u.username}" ${u.role==='super_admin'?'disabled':''}>${Object.values(COMPANY_UI).map(c=>`<option value="${c.code}" ${u.defaultCompany===c.code?'selected':''}>${c.name}</option>`).join('')}</select></label>${u.role!=='super_admin'&&!targetExecutive?`<button class="btn ghost" data-savecompanies="${u.username}" style="padding:5px 12px;font-size:12.5px">회사·역할 저장</button>`:''}${targetExecutive?'<span style="font-size:12px;color:var(--muted)">임원은 두 회사 접근·결재 통합</span>':''}`:`<span style="font-size:12.5px;color:var(--muted)">${companyCodes.map(code=>`${COMPANY_UI[code]?.name||code} · ${(companyRoles[code]||u.role)==='admin'?'관리자':'일반'}`).join(' / ')}</span>`;
-    const permsUI = targetAdmin
-      ? `<div style="font-size:12.5px;color:var(--muted)">${u.role==='super_admin'?'통합관리자는 허용된 모든 회사와 화면에 접근합니다.':'관리자는 허용된 회사의 모든 화면에 접근합니다.'}</div>`
+    const permsUI = (targetAdmin||targetExecutive)
+      ? `<div style="font-size:12.5px;color:var(--muted)">${u.role==='super_admin'?'통합관리자는 허용된 모든 회사와 화면에 접근합니다.':targetExecutive?'임원은 임원용 조회 권한이 고정되어 화면 권한을 따로 바꾸지 않습니다.':'관리자는 허용된 회사의 모든 화면에 접근합니다.'}</div>`
       : `<div class="permission-groups">
         <div class="permission-group"><b>공지·결재</b><div>
           <label><input type="checkbox" data-perm="noticeView" data-user="${u.username}" ${pc('noticeView',null,true)?'checked':''}> 공지사항 보기</label>
@@ -6960,15 +6977,15 @@ async function renderUserAdmin(main){
             설비알림 수신
           </label>
           <button class="btn ghost" data-resetpassword="${u.username}" style="padding:6px 12px;font-size:13px">비밀번호 초기화</button>`:''}
-          ${isSuperAdmin()&&u.role!=='super_admin'?`<button class="btn ghost" data-makesuperadmin="${u.username}" style="padding:6px 12px;font-size:13px">관리자로 지정</button>`:''}
-          ${isSuperAdmin()&&!targetAdmin&&!targetExecutive?`<button class="btn ghost" data-makeexecutive="${u.username}" style="padding:6px 12px;font-size:13px">임원으로 지정</button>`:''}
-          ${targetExecutive?`<button class="btn ghost" data-makeuser="${u.username}" style="padding:6px 12px;font-size:13px">일반으로 변경</button>`:!isSuperAdmin()&&!targetAdmin?`<button class="btn ghost" data-makeadmin="${u.username}" style="padding:6px 12px;font-size:13px">현재 회사 관리자로 지정</button>`:!isSuperAdmin()&&targetAdmin?`<button class="btn ghost" data-makeuser="${u.username}" style="padding:6px 12px;font-size:13px">현재 회사 일반으로 변경</button>`:''}
+          ${isSuperAdmin()&&!showApprove&&u.role!=='super_admin'?`<button class="btn ghost" data-makesuperadmin="${u.username}" style="padding:6px 12px;font-size:13px">관리자로 지정</button>`:''}
+          ${isSuperAdmin()&&!showApprove&&!targetAdmin&&!targetExecutive?`<button class="btn ghost" data-makeexecutive="${u.username}" style="padding:6px 12px;font-size:13px">임원으로 지정</button>`:''}
+          ${targetExecutive?(isSuperAdmin()?`<button class="btn ghost" data-makeuser="${u.username}" style="padding:6px 12px;font-size:13px">일반으로 변경</button>`:''):showApprove?'':!isSuperAdmin()&&!targetAdmin?`<button class="btn ghost" data-makeadmin="${u.username}" style="padding:6px 12px;font-size:13px">현재 회사 관리자로 지정</button>`:!isSuperAdmin()&&targetAdmin?`<button class="btn ghost" data-makeuser="${u.username}" style="padding:6px 12px;font-size:13px">현재 회사 일반으로 변경</button>`:''}
           <button class="del" data-reject="${u.username}">${showApprove?'거절':'삭제'}</button>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--soft)"><b style="font-size:12.5px">회사 접근·역할</b>${companyAccessUI}</div>
       ${permsUI}
-      ${!targetAdmin ? `<div><button class="btn ghost" data-saveperm="${u.username}" style="padding:5px 12px;font-size:12.5px">화면 권한 저장</button></div>` : ''}
+      ${!targetAdmin&&!targetExecutive ? `<div><button class="btn ghost" data-saveperm="${u.username}" style="padding:5px 12px;font-size:12.5px">${showApprove?'화면 권한 저장(승인 때 함께 저장됨)':'화면 권한 저장'}</button></div>` : ''}
     </div>`;
   }
 
@@ -6981,6 +6998,14 @@ async function renderUserAdmin(main){
       <h2><span class="dot"></span>승인된 사용자 (${approved.length})</h2>
       ${approved.length ? approved.map(u=>userRow(u,false)).join('') : `<div style="color:var(--muted);font-size:14px">사용자가 없습니다.</div>`}
     </div>
+    ${inactive.length ? `<div class="card">
+      <h2><span class="dot"></span>거절·사용중지 (${inactive.length})</h2>
+      ${inactive.map(u=>`<div class="hist-item" style="cursor:default;justify-content:space-between;align-items:center">
+        <div><div class="d">${u.name||'-'} <span style="font-weight:400;color:var(--muted);font-size:12.5px">(${u.username})</span></div>
+        <div class="meta">${u.dept||'-'} · 상태 ${u.status||'-'}</div></div>
+        <div style="display:flex;gap:6px">${isAdminUser()?`<button class="btn ghost" data-approve="${u.username}" style="padding:6px 12px;font-size:13px">다시 승인</button>`:''}<button class="del" data-reject="${u.username}">삭제</button></div>
+      </div>`).join('')}
+    </div>` : ''}
   `;
 
   body.querySelectorAll('[data-saveperm]').forEach(btn=>{
@@ -7042,7 +7067,18 @@ async function renderUserAdmin(main){
   });
   body.querySelectorAll('[data-approve]').forEach(btn=>{
     btn.onclick=async()=>{
-      try{ await setUserStatus(btn.dataset.approve, 'approved'); toast('승인 완료'); render(); }
+      const username=btn.dataset.approve;
+      try{
+        await setUserStatus(username, 'approved');
+        // v190: 승인 대기 화면에서 체크한 화면 권한을 승인과 함께 저장
+        const boxes=body.querySelectorAll(`input[data-perm][data-user="${username}"]`);
+        if(boxes.length){
+          const perms={};boxes.forEach(b=>{perms[b.dataset.perm]=b.checked;});
+          try{await setUserPermsApi(username,perms);toast('승인 및 화면 권한 저장 완료');}
+          catch(pe){toast('⚠️ 승인은 완료, 화면 권한 저장 실패: '+(pe&&pe.message||pe));}
+        }else toast('승인 완료');
+        render();
+      }
       catch(e){ toast('⚠️ 승인 실패: '+(e&&e.message||e)); }
     };
   });

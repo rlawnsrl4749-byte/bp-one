@@ -1947,6 +1947,15 @@ function normalizeProductionLaborSettings(cfg){
   if(cfg)cfg.productionLaborSettings=result;
   return result;
 }
+// v192: 날짜별 인원 기준(예: 2027-01-01부터 1개 라인 6명). 과거 기록은 기존 기준 유지
+function laborCfgForDate(cfg,date){
+  const periods=cfg&&Array.isArray(cfg.productionLaborSettingsPeriods)?cfg.productionLaborSettingsPeriods:[];
+  const d=String(date||'').slice(0,10);
+  if(!periods.length||!/^\d{4}-\d{2}-\d{2}$/.test(d))return cfg;
+  const hit=periods.filter(p=>p&&p.settings&&String(p.from||'')<=d).sort((a,b)=>String(b.from).localeCompare(String(a.from)))[0];
+  if(!hit)return cfg;
+  return Object.assign({},cfg,{productionLaborSettings:JSON.parse(JSON.stringify(hit.settings)),productionLaborSettingsPeriods:periods});
+}
 function currentProductionLaborSettings(cfg){
   if(cfg)return normalizeProductionLaborSettings(cfg);
   if(typeof cache!=='undefined'&&cache&&cache.config)return normalizeProductionLaborSettings(cache.config);
@@ -1961,6 +1970,7 @@ function legacyProductionHours(rec,group){
   return weights.reduce((sum,w)=>sum+(+(rec&&rec.groupBase&&rec.groupBase[w]&&rec.groupBase[w].hours)||0),0);
 }
 function defaultProductionLaborData(rec,cfg,options={}){
+  cfg=laborCfgForDate(cfg,rec&&rec.date);
   const settings=currentProductionLaborSettings(cfg),useStandardHours=options.useStandardHours===true;
   const roles=productionLaborRoles(settings),directRoles=roles.filter(r=>r.scope==='direct'),commonRoles=roles.filter(r=>r.scope==='common');
   const groups={};
@@ -1971,6 +1981,7 @@ function defaultProductionLaborData(rec,cfg,options={}){
   return {version:3,basisRevision:+settings.revision||0,groups,common,commonOverride:false,workTypes,roles:roles.map(r=>({...r})),calculation:{...settings.calculation}};
 }
 function normalizeProductionLabor(rec,cfg){
+  cfg=laborCfgForDate(cfg,rec&&rec.date);
   const settings=currentProductionLaborSettings(cfg),roles=productionLaborRoles(settings),directRoles=roles.filter(r=>r.scope==='direct'),commonRoles=roles.filter(r=>r.scope==='common');
   const defaults=defaultProductionLaborData(rec,cfg),source=rec&&rec.labor&&typeof rec.labor==='object'?rec.labor:{};
   const result={version:3,basisRevision:+settings.revision||0,groups:{},common:{},commonOverride:source.commonOverride===true,workTypes:{},roles:roles.map(r=>({...r})),calculation:{...settings.calculation}};
@@ -2068,6 +2079,7 @@ function productionWeightKg(item){
   return text.includes('kg')?value:text.includes('g')?value/1000:0;
 }
 function calculateProductionLabor(rec,cfg){
+  cfg=laborCfgForDate(cfg,rec&&rec.date);
   const settings=currentProductionLaborSettings(cfg),roles=productionLaborRoles(settings),directRoles=roles.filter(r=>r.scope==='direct'),commonRoles=roles.filter(r=>r.scope==='common');
   const labor=normalizeProductionLabor(rec,cfg),groups=productionLaborGroups().map(group=>{
     let qty=0,plt=0,kg=0;

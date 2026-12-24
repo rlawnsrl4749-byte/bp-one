@@ -2832,6 +2832,7 @@ function materialProductDef(cfg,value){
   return (cfg.items||[]).find(x=>String(x.code)===key||x.name===key)||null;
 }
 function materialBomForProduct(cfg,value){
+  if(isPineBom(cfg))return pineBomForProduct(cfg,value);
   const p=materialProductDef(cfg,value),bom=cfg.materialBom||{};
   return (p&&(bom[p.code]||bom[p.name]))||bom[value]||{};
 }
@@ -2855,6 +2856,7 @@ function materialBomDivisor(product,mode){
   return 0;
 }
 function materialBomUsageQty(cfg,productValue,materialCode,finishedQty,rawEntry){
+  if(rawEntry&&rawEntry.mode==='PINE')return pineBomUsageQty(rawEntry,finishedQty);
   const product=materialProductDef(cfg,productValue),entry=materialBomEntry(rawEntry),qty=Math.max(0,+finishedQty||0);
   if(!product||!qty)return 0;
   if(entry.mode==='FILM_YIELD'){
@@ -3140,6 +3142,7 @@ function normalizeConfig(cfg){
   if(!Array.isArray(cfg.materialPurchases)) cfg.materialPurchases=[];
   if(!cfg.materialBom||typeof cfg.materialBom!=='object') cfg.materialBom={};
   if(!cfg.processBom||typeof cfg.processBom!=='object')cfg.processBom={};
+  if(pine)normalizePineBom(cfg);
   normalizeMaterialBomKeys(cfg);
   // BOM 변환 과정에서 산출한 제품별 리드필름 생산량을 현재 화면 품목마스터에도 즉시 반영합니다.
   applyMasterFromConfig(cfg);
@@ -8834,6 +8837,7 @@ async function renderProdInput(main){
         ${prodRows}
       </table></div>
     </div>
+    ${isPineBom(cfg)?`<style>.pine-warn{padding:11px 13px;margin-bottom:12px;border:1px solid #e0b05d;border-radius:9px;background:#fff9ed;line-height:1.6}</style><div class="card"><h2><span class="dot"></span>원부재료 자동 산출</h2><div id="pineProdUsage"></div></div>`:''}
 
     <div class="card compact-entry-card production-input-card">
       <h2><span class="dot"></span>제품군별 실제 생산시간 입력</h2>
@@ -9007,7 +9011,8 @@ async function renderProdInput(main){
       resetConfirmedBtn.textContent='생산 확정 취소·초기화';
     }
   };
-  document.getElementById('saveBtn').onclick=async()=>{const btn=document.getElementById('saveBtn');btn.disabled=true;btn.textContent='확정 저장 중...';try{syncProductionBaselines(draft,cfg);if(draft._prodEditReason){const before=draft._prodEditBefore||[],changes=[];MASTER.forEach((m,i)=>{const b=+(before[i]&&before[i].qty)||0,a=+(draft.prod[i]&&draft.prod[i].qty)||0;if(a!==b)changes.push({item:m.name,before:b,after:a});});draft.prodEditHistory.push({at:new Date().toISOString(),by:currentUser.username||'',name:currentUser.name||'',reason:draft._prodEditReason,changes});}draft.prodConfirm={status:'confirmed',confirmedAt:new Date().toISOString(),confirmedBy:currentUser.username||'',confirmedName:currentUser.name||''};draft.materialUsageSnapshot=buildMaterialUsageSnapshotV182(draft,cfg);delete draft._prodEditReason;delete draft._prodEditBefore;await saveRecord(draft);toast(state.date+' 생산실적 확정 완료');state.view='보고서';render();}catch(e){toast('⚠️ 확정 저장 실패: '+(e.message||e));btn.disabled=false;btn.textContent='생산 저장·확정';}};
+  if(isPineBom(cfg))mountPineProductionUsage(main,cfg);
+  document.getElementById('saveBtn').onclick=async()=>{if(!confirmPineProductionBom(cfg,draft))return;const btn=document.getElementById('saveBtn');btn.disabled=true;btn.textContent='확정 저장 중...';try{syncProductionBaselines(draft,cfg);if(draft._prodEditReason){const before=draft._prodEditBefore||[],changes=[];MASTER.forEach((m,i)=>{const b=+(before[i]&&before[i].qty)||0,a=+(draft.prod[i]&&draft.prod[i].qty)||0;if(a!==b)changes.push({item:m.name,before:b,after:a});});draft.prodEditHistory.push({at:new Date().toISOString(),by:currentUser.username||'',name:currentUser.name||'',reason:draft._prodEditReason,changes});}draft.prodConfirm={status:'confirmed',confirmedAt:new Date().toISOString(),confirmedBy:currentUser.username||'',confirmedName:currentUser.name||''};draft.materialUsageSnapshot=buildMaterialUsageSnapshotV182(draft,cfg);delete draft._prodEditReason;delete draft._prodEditBefore;await saveRecord(draft);toast(state.date+' 생산실적 확정 완료');state.view='보고서';render();}catch(e){toast('⚠️ 확정 저장 실패: '+(e.message||e));btn.disabled=false;btn.textContent='생산 저장·확정';}};
 }
 
 // ---- 외주매입 --------------------------------------------------------------
@@ -22233,49 +22238,169 @@ async function renderMaterialPurchaseHistory(main){
 }
 
 const PROCESS_UNITS=['kg','g','L','mL','EA'];
-function normalizeProcessUnit(unit){const key=String(unit||'').trim().toLowerCase();return ({kg:'kg',g:'g',l:'L',ml:'mL',ea:'EA'})[key]||'';}
+function normalizeProcessUnit(unit){const key=String(unit||'').trim().toLowerCase();return ({kg:'kg',g:'g',l:'L',ml:'mL',ea:'EA',roll:'롤','롤':'롤'})[key]||'';}
 function processUnitInfo(unit){const u=String(unit||'').trim().toLowerCase();if(u==='kg')return{dimension:'mass',factor:1000,label:'kg'};if(u==='g')return{dimension:'mass',factor:1,label:'g'};if(u==='l')return{dimension:'volume',factor:1000,label:'L'};if(u==='ml')return{dimension:'volume',factor:1,label:'mL'};return{dimension:'count',factor:1,label:'EA'};}
 function processConvert(qty,unit,targetUnit){const a=processUnitInfo(unit),b=processUnitInfo(targetUnit);return a.dimension===b.dimension?(+qty||0)*a.factor/b.factor:null;}
 function processYieldPercent(row){const usableInInput=processConvert(row.usableQty,row.usableUnit,row.inputUnit);return (+row.inputQty||0)>0&&usableInInput!==null?usableInInput/(+row.inputQty)*100:null;}
+// ===== v192 파인냉동 BOM (제품 BOM + 반제품 배합비) =====
+// 제품 BOM: 완제품 1개에 드는 반제품·원재료·포장재
+// 반제품 배합비: 소스·치즈믹스 1배합에 넣는 원재료와 배합 후 중량
+// 생산수량을 확정하면 반제품을 원재료까지 풀어서 블루파인과 같은 수불 계산에 넘깁니다.
+const PINE_BOM_MODES={GRAM:'개당 중량(g)',EACH:'개당 수량(EA)',PACK:'1개에 담는 수량(올림)',ROLL:'1롤로 만드는 수량'};
+function isPineBom(cfg){return !!(cfg&&cfg.bomEngine==='PROCESS_BOM_V1');}
+function normalizePineBom(cfg){
+  const src=cfg.pineBom&&typeof cfg.pineBom==='object'?cfg.pineBom:{},mixes={},products={};
+  Object.entries(src.mixes&&typeof src.mixes==='object'?src.mixes:{}).forEach(([code,m])=>{
+    if(!m||typeof m!=='object')return;
+    mixes[code]={name:String(m.name||code),outputQty:Math.max(0,+m.outputQty||0),rows:(Array.isArray(m.rows)?m.rows:[]).filter(r=>r&&r.code).map(r=>({code:String(r.code),qty:Math.max(0,+r.qty||0)}))};
+  });
+  Object.entries(src.products&&typeof src.products==='object'?src.products:{}).forEach(([code,rows])=>{
+    products[code]=(Array.isArray(rows)?rows:[]).filter(r=>r&&r.code).map(r=>({kind:r.kind==='MIX'?'MIX':'MAT',code:String(r.code),mode:PINE_BOM_MODES[r.mode]?r.mode:'GRAM',value:Math.max(0,+r.value||0)}));
+  });
+  cfg.pineBom={mixes,products};
+  return cfg.pineBom;
+}
+function pineProductRows(cfg,value){
+  const p=materialProductDef(cfg,value),all=cfg.pineBom&&cfg.pineBom.products||{};
+  return (p&&all[p.code])||[];
+}
+function pineMaterial(cfg,code){return (cfg.materials||[]).find(m=>m.code===code)||null;}
+function pineModesFor(kind,unit){
+  if(kind==='MIX')return ['GRAM'];
+  const d=processUnitInfo(unit).dimension;
+  if(d==='mass')return ['GRAM'];
+  if(normalizeProcessUnit(unit)==='롤')return ['ROLL'];
+  return d==='count'?['EACH','PACK']:[];
+}
+// 한 줄의 사용량. 반제품은 kg, 원부재료는 등록한 재고단위로 계산합니다.
+function pineRowQty(row,qty,unit){
+  const n=Math.max(0,+qty||0),v=+row.value||0;if(!n||!v)return 0;
+  if(row.mode==='PACK')return Math.ceil(n/v-1e-9);
+  if(row.mode==='ROLL')return n/v;
+  if(row.mode==='EACH')return n*v;
+  return processConvert(n*v,'g',unit)||0;
+}
+// 완제품 → 원재료별 계산식 목록. 같은 원재료가 여러 반제품에 들어가면 합칩니다.
+function pineBomForProduct(cfg,value){
+  const out={},mixes=cfg.pineBom&&cfg.pineBom.mixes||{};
+  const add=(code,part)=>{(out[code]=out[code]||{mode:'PINE',parts:[]}).parts.push(part);};
+  pineProductRows(cfg,value).forEach(row=>{
+    if(row.kind==='MIX'){
+      const mix=mixes[row.code];if(!mix||!(mix.outputQty>0))return;
+      mix.rows.forEach(r=>{const m=pineMaterial(cfg,r.code);if(!m)return;const perKg=processConvert(r.qty,'kg',m.unit);if(perKg===null)return;add(r.code,{row,unit:'kg',ratio:perKg/mix.outputQty});});
+    }else{const m=pineMaterial(cfg,row.code);if(m)add(row.code,{row,unit:m.unit,ratio:1});}
+  });
+  return out;
+}
+function pineBomUsageQty(entry,qty){return (entry.parts||[]).reduce((s,p)=>s+pineRowQty(p.row,qty,p.unit)*p.ratio,0);}
+// 생산수량 → 반제품 필요량(kg)과 배합 횟수
+function pineMixUsage(cfg,prod){
+  const out={},mixes=cfg.pineBom&&cfg.pineBom.mixes||{};
+  (prod||[]).forEach(p=>pineProductRows(cfg,p.itemCode||p.name).filter(r=>r.kind==='MIX').forEach(r=>{
+    const mix=mixes[r.code],need=pineRowQty(r,p.qty,'kg');if(!mix||!need)return;
+    const o=out[r.code]||(out[r.code]={name:mix.name,qty:0,batchQty:mix.outputQty,batches:0});o.qty+=need;o.batches=mix.outputQty>0?o.qty/mix.outputQty:0;
+  }));
+  return out;
+}
+function pineBomProblems(cfg,value){
+  const rows=pineProductRows(cfg,value),bad=[],mixes=cfg.pineBom&&cfg.pineBom.mixes||{};
+  if(!rows.length)return ['BOM 없음'];
+  rows.forEach(r=>{
+    if(!(r.value>0))bad.push(`${r.code} 값 없음`);
+    if(r.kind==='MIX'){const m=mixes[r.code];if(!m)bad.push(`${r.code} 배합비 없음`);else if(!(m.outputQty>0)||!m.rows.length||m.rows.some(x=>!(x.qty>0)))bad.push(`${m.name} 배합비 미완성`);else m.rows.forEach(x=>{const mt=pineMaterial(cfg,x.code);if(!mt||processUnitInfo(mt.unit).dimension!=='mass')bad.push(`${m.name}의 ${x.code} 단위 확인`);});}
+    else{const m=pineMaterial(cfg,r.code);if(!m)bad.push(`${r.code} 원부재료 없음`);else if(!pineModesFor('MAT',m.unit).includes(r.mode))bad.push(`${m.name} 단위 확인`);}
+  });
+  return bad;
+}
+function pineQtyText(q,unit){return (+q||0).toLocaleString(undefined,{maximumFractionDigits:unit==='롤'||unit==='kg'?3:1})+' '+maintEsc(unit||'');}
+function pineUsageTables(cfg,prod,stock){
+  const list=(prod||[]).filter(p=>+p.qty>0),mix=Object.values(pineMixUsage(cfg,list)),use={};
+  list.forEach(p=>{const key=p.itemCode||p.name;Object.entries(materialBomForProduct(cfg,key)).forEach(([c,e])=>use[c]=(use[c]||0)+materialBomUsageQty(cfg,key,c,p.qty,e));});
+  const mats=(cfg.materials||[]).filter(m=>use[m.code]);
+  if(!list.length)return '<div class="hint">생산수량을 입력하면 원부재료 사용량이 바로 계산됩니다.</div>';
+  const missing=list.map(p=>({p,b:pineBomProblems(cfg,p.itemCode||p.name)})).filter(x=>x.b.length);
+  return `${missing.length?`<div class="pine-warn"><b>BOM을 확인할 품목</b><br>${missing.map(x=>`${maintEsc((materialProductDef(cfg,x.p.itemCode||x.p.name)||{}).name||x.p.name)}: ${maintEsc(x.b.join(', '))}`).join('<br>')}</div>`:''}
+  ${mix.length?`<h3 class="production-labor-subtitle">반제품</h3><div class="table-scroll"><table class="rep-table"><tr><th style="text-align:left">반제품</th><th>필요량</th><th>1배합</th><th>배합 횟수</th></tr>${mix.map(m=>`<tr><td class="name">${maintEsc(m.name)}</td><td>${pineQtyText(m.qty,'kg')}</td><td>${pineQtyText(m.batchQty,'kg')}</td><td>${m.batches.toLocaleString(undefined,{maximumFractionDigits:2})}회</td></tr>`).join('')}</table></div>`:''}
+  <h3 class="production-labor-subtitle">원부재료</h3><div class="table-scroll"><table class="rep-table"><tr><th>구분</th><th style="text-align:left">품목</th><th>사용량</th>${stock?'<th>사용 전 재고</th><th>사용 후 재고</th>':''}</tr>${mats.map(m=>{const s=stock?+stock[m.code]||0:0,a=s-use[m.code];return `<tr><td>${maintEsc(m.category)}</td><td class="name">${maintEsc(m.name)}</td><td><b>${pineQtyText(use[m.code],m.unit)}</b></td>${stock?`<td>${pineQtyText(s,m.unit)}</td><td ${a<0?'class="qc-bad"':''}>${pineQtyText(a,m.unit)}</td>`:''}</tr>`;}).join('')||`<tr><td colspan="${stock?5:3}">계산할 원부재료가 없습니다.</td></tr>`}</table></div>`;
+}
+// 추가·삭제만 하고 저장하지 않은 내용은 이 화면에서만 쓰고, 생산·수불 계산에는 반영하지 않습니다.
+let pineBomDraft=null;
 async function renderPineProcessBom(main,cfg){
-  const products=(cfg.items||[]).filter(x=>x.active!==false),materials=(cfg.materials||[]).filter(x=>x.active!==false&&x.stockManaged!==false);
-  if(!products.length){main.innerHTML=`<div class="topbar"><h1>공정 BOM 관리</h1></div><div class="card empty-state"><div class="big">🧩</div><b>파인냉동 완제품이 아직 등록되지 않았습니다.</b><div class="hint" style="margin-top:8px">관리 → 기초데이터설정에서 완제품을 먼저 등록한 뒤 원재료 투입량과 전처리 수율을 설정하세요.</div></div>`;return;}
-  const product=materialProductDef(cfg,state.materialBomProduct)||products[0];state.materialBomProduct=product.code;
-  const bom=cfg.processBom[product.code]||{batchOutputQty:(+product.standardQty)||0,batchOutputUnit:processUnitInfo(product.productionUnit||'kg').label,components:[]},components=Array.isArray(bom.components)?bom.components:[];
-  const unitOptions=value=>PROCESS_UNITS.map(x=>`<option value="${x}" ${String(value||'')===x?'selected':''}>${x}</option>`).join('');
-  const rows=components.map((r,i)=>{const m=materials.find(x=>x.code===r.materialCode),yieldPct=processYieldPercent(r);return `<tr data-process-row data-index="${i}"><td class="name">${maintEsc(m&&m.name||r.materialName||r.materialCode)}<small>${maintEsc(r.materialCode)}</small></td><td><input data-input-qty inputmode="decimal" value="${fmtNum(r.inputQty)}"></td><td><select data-input-unit>${unitOptions(r.inputUnit||m&&m.unit||'kg')}</select></td><td><input data-usable-qty inputmode="decimal" value="${fmtNum(r.usableQty)}"></td><td><select data-usable-unit>${unitOptions(r.usableUnit||r.inputUnit||m&&m.unit||'g')}</select></td><td data-yield>${yieldPct===null?'<span class="qc-bad">단위 확인</span>':yieldPct.toFixed(2)+'%'}</td><td><button class="del" data-process-remove>삭제</button></td></tr>`;}).join('');
-  main.innerHTML=`<div class="topbar"><div><h1>파인냉동 공정 BOM 관리</h1><div class="hint">원재료 입고단위와 전처리 후 사용가능량을 함께 관리하여 표준 수율을 계산합니다.</div></div><div style="display:flex;gap:8px"><button class="btn ghost" id="processBomExcel">엑셀 다운로드</button><button class="btn ghost" id="processBomUpload">엑셀 업로드</button><input id="processBomFile" type="file" accept=".xlsx,.xls" hidden></div></div><div class="card" style="background:#f1f8f3"><b>계산 기준</b><div class="hint">표준수율 = 전처리 후 사용가능량 ÷ 원재료 투입량 × 100. kg↔g, L↔mL만 자동 환산하며 질량과 부피는 서로 환산하지 않습니다.</div></div><div class="card"><div class="form-grid"><label>완제품<select id="processProduct">${products.map(x=>`<option value="${maintEsc(x.code)}" ${x.code===product.code?'selected':''}>${maintEsc(x.name)} · ${maintEsc(x.code)}</option>`).join('')}</select></label><label>1배치 기준 산출량<input id="processOutputQty" inputmode="decimal" value="${fmtNum(bom.batchOutputQty)}"></label><label>산출 단위<select id="processOutputUnit">${unitOptions(bom.batchOutputUnit||'kg')}</select></label></div></div><div class="card"><div class="section-head"><h2><span class="dot"></span>원재료 투입·전처리 수율</h2><div style="display:flex;gap:8px"><select id="processMaterial"><option value="">원재료 선택</option>${materials.filter(m=>!components.some(r=>r.materialCode===m.code)).map(m=>`<option value="${maintEsc(m.code)}">${maintEsc(m.name)} · ${maintEsc(m.unit)}</option>`).join('')}</select><button class="btn ghost" id="processAdd">＋ 원재료 추가</button></div></div><div class="table-scroll"><table class="rep-table"><thead><tr><th>원재료</th><th>투입량</th><th>투입단위</th><th>전처리 후 사용가능량</th><th>사용단위</th><th>표준수율</th><th>관리</th></tr></thead><tbody>${rows||'<tr><td colspan="7">등록된 원재료가 없습니다.</td></tr>'}</tbody></table></div><div class="hint" style="margin-top:10px">예: 양파 1 kg 투입 → 세척·전처리 후 900 g 사용가능 = 표준수율 90.00%</div><div class="actions"><button class="btn" id="processSave">공정 BOM 저장</button></div></div>`;
-  document.getElementById('processProduct').onchange=e=>{state.materialBomProduct=e.target.value;render();};
-  main.querySelectorAll('input[inputmode="decimal"]').forEach(attachCommaInput);
-  main.querySelectorAll('[data-process-row] input,[data-process-row] select').forEach(el=>el.oninput=()=>{const tr=el.closest('tr'),row={inputQty:numVal(tr.querySelector('[data-input-qty]')),inputUnit:tr.querySelector('[data-input-unit]').value,usableQty:numVal(tr.querySelector('[data-usable-qty]')),usableUnit:tr.querySelector('[data-usable-unit]').value},v=processYieldPercent(row);tr.querySelector('[data-yield]').innerHTML=v===null?'<span class="qc-bad">단위 확인</span>':v.toFixed(2)+'%';});
-  main.querySelectorAll('[data-process-remove]').forEach(btn=>btn.onclick=()=>{const i=+btn.closest('tr').dataset.index;components.splice(i,1);cfg.processBom[product.code]={...bom,components};saveConfig(cfg).then(()=>{cache=null;render();});});
-  document.getElementById('processAdd').onclick=async()=>{const code=document.getElementById('processMaterial').value,m=materials.find(x=>x.code===code);if(!m){toast('원재료를 선택해주세요');return;}components.push({materialCode:m.code,materialName:m.name,inputQty:0,inputUnit:processUnitInfo(m.unit).label,usableQty:0,usableUnit:processUnitInfo(m.unit).label});cfg.processBom[product.code]={...bom,components};await saveConfig(cfg);cache=null;render();};
-  const collect=()=>[...main.querySelectorAll('[data-process-row]')].map(tr=>{const old=components[+tr.dataset.index]||{};return{materialCode:old.materialCode,materialName:old.materialName,inputQty:numVal(tr.querySelector('[data-input-qty]')),inputUnit:tr.querySelector('[data-input-unit]').value,usableQty:numVal(tr.querySelector('[data-usable-qty]')),usableUnit:tr.querySelector('[data-usable-unit]').value,yieldPct:processYieldPercent({inputQty:numVal(tr.querySelector('[data-input-qty]')),inputUnit:tr.querySelector('[data-input-unit]').value,usableQty:numVal(tr.querySelector('[data-usable-qty]')),usableUnit:tr.querySelector('[data-usable-unit]').value})};});
-  document.getElementById('processSave').onclick=async()=>{const next=collect();if(next.some(x=>x.yieldPct===null||x.yieldPct<0||x.yieldPct>100)){toast('⚠️ 단위와 수율(0~100%)을 확인해주세요');return;}cfg.processBom[product.code]={batchOutputQty:numVal(document.getElementById('processOutputQty')),batchOutputUnit:document.getElementById('processOutputUnit').value,components:next};await saveConfig(cfg);cache=null;toast(product.name+' 공정 BOM을 저장했습니다');render();};
-  document.getElementById('processBomExcel').onclick=()=>{const data=[['완제품코드','완제품명','배치산출량','산출단위','원재료코드','원재료명','투입량','투입단위','전처리후 사용가능량','사용단위','표준수율(%)'],...collect().map(x=>[product.code,product.name,numVal(document.getElementById('processOutputQty')),document.getElementById('processOutputUnit').value,x.materialCode,x.materialName,x.inputQty,x.inputUnit,x.usableQty,x.usableUnit,x.yieldPct])];exportExcel(`${companyFilePrefix()}_공정BOM_${todayStr()}`,[{name:'공정BOM',rows:data},{name:'작성안내',rows:[['항목','작성 기준'],['완제품·원재료 코드','기초설정의 고정 코드를 사용'],['단위','kg, g, L, mL, EA 중 하나'],['표준수율','전처리후 사용가능량 ÷ 투입량 × 100'],['업로드','엑셀에 포함된 완제품의 기존 공정 BOM을 교체']]}]);};
-  document.getElementById('processBomUpload').onclick=()=>document.getElementById('processBomFile').click();
-  document.getElementById('processBomFile').onchange=async e=>{
-    const file=e.target.files[0];if(!file)return;
-    try{
-      const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}),ws=wb.Sheets['공정BOM']||wb.Sheets[wb.SheetNames[0]],data=XLSX.utils.sheet_to_json(ws,{defval:''});
-      const productMap=Object.fromEntries(products.flatMap(x=>[[String(x.code),x],[String(x.name),x]])),materialMap=Object.fromEntries(materials.flatMap(x=>[[String(x.code),x],[String(x.name),x]])),groups={};
-      data.forEach((raw,index)=>{
-        const p=productMap[String(raw['완제품코드']||'').trim()]||productMap[String(raw['완제품명']||'').trim()],m=materialMap[String(raw['원재료코드']||'').trim()]||materialMap[String(raw['원재료명']||'').trim()];
-        if(!p||!m)throw new Error(`${index+2}행의 완제품 또는 원재료가 기초정보와 일치하지 않습니다.`);
-        const inputQty=+String(raw['투입량']).replace(/,/g,''),usableQty=+String(raw['전처리후 사용가능량']).replace(/,/g,''),outputQty=+String(raw['배치산출량']).replace(/,/g,''),inputUnit=normalizeProcessUnit(raw['투입단위']),usableUnit=normalizeProcessUnit(raw['사용단위']),outputUnit=normalizeProcessUnit(raw['산출단위']);
-        if(!inputUnit||!usableUnit||!outputUnit)throw new Error(`${index+2}행의 단위는 kg, g, L, mL, EA 중 하나여야 합니다.`);
-        if(!(inputQty>0)||usableQty<0||!(outputQty>0))throw new Error(`${index+2}행의 수량을 확인해주세요.`);
-        const component={materialCode:m.code,materialName:m.name,inputQty,inputUnit,usableQty,usableUnit},yieldPct=processYieldPercent(component);
-        if(yieldPct===null||yieldPct<0||yieldPct>100)throw new Error(`${index+2}행의 단위 또는 수율(0~100%)을 확인해주세요.`);
-        if(!groups[p.code])groups[p.code]={batchOutputQty:outputQty,batchOutputUnit:outputUnit,components:[]};
-        if(groups[p.code].components.some(x=>x.materialCode===m.code))throw new Error(`${index+2}행의 원재료가 중복되었습니다.`);
-        groups[p.code].components.push({...component,yieldPct});
-      });
-      if(!Object.keys(groups).length)throw new Error('반영할 공정 BOM이 없습니다.');
-      if(!confirm(`완제품 ${Object.keys(groups).length}개의 공정 BOM을 엑셀 내용으로 교체할까요?`))return;
-      Object.assign(cfg.processBom,groups);await saveConfig(cfg);cache=null;toast('공정 BOM 엑셀을 반영했습니다.');render();
-    }catch(err){toast('⚠️ '+(err.message||err));}
-  };
+  if(pineBomDraft)cfg.pineBom=JSON.parse(JSON.stringify(pineBomDraft));
+  const products=(cfg.items||[]).filter(x=>x.active!==false),materials=(cfg.materials||[]).filter(x=>x.active!==false&&x.stockManaged!==false),bom=cfg.pineBom;
+  const tab=state.pineBomTab==='mix'?'mix':'product',save=async msg=>{await saveConfig(cfg);cache=null;pineBomDraft=null;toast(msg);render();};
+  const head=`<style>.pine-tabs{display:flex;gap:8px;margin-bottom:14px}.pine-tabs button{min-height:44px;padding:9px 18px;border:1px solid #d8e1ee;border-radius:9px;background:#fff;color:#173866;font-weight:800;font-size:15px}.pine-tabs button.active{background:#173866;color:#fff}.pine-pick{display:grid;grid-template-columns:minmax(260px,1fr) auto;gap:10px;align-items:end}.pine-pick select,.pine-pick input{width:100%;height:48px;font-size:16px;font-weight:700}.pine-bom-table{min-width:860px}.pine-bom-table small{display:block;margin-top:2px;color:var(--muted)}.pine-bom-table input,.pine-bom-table select{width:100%;height:42px;font-size:15px}.pine-bom-table input{text-align:right}.pine-mix-info{display:grid;grid-template-columns:repeat(2,minmax(200px,340px));gap:14px;margin-top:14px}.pine-mix-info label{font-weight:800;display:grid;gap:6px}.pine-mix-info input{height:46px;font-size:16px}@media(max-width:700px){.pine-pick,.pine-mix-info{grid-template-columns:1fr}}</style><div class="topbar"><h1>BOM 관리</h1><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" id="pineBomDown">엑셀 다운로드</button><button class="btn ghost" id="pineBomUp">엑셀 업로드</button><input id="pineBomFile" type="file" accept=".xlsx,.xls" hidden></div></div><div class="pine-tabs"><button data-pine-tab="product" class="${tab==='product'?'active':''}">제품 BOM</button><button data-pine-tab="mix" class="${tab==='mix'?'active':''}">반제품 배합비</button></div>${pineBomDraft?'<div class="pine-warn" style="padding:11px 13px;margin-bottom:12px;border:1px solid #e0b05d;border-radius:9px;background:#fff9ed">아직 저장하지 않은 변경이 있습니다. 저장해야 생산·수불 계산에 반영됩니다.</div>':''}`;
+  const matOptions=used=>[...new Set(materials.map(m=>m.category))].map(c=>`<optgroup label="${maintEsc(c)}">${materials.filter(m=>m.category===c&&!used.includes(m.code)).map(m=>`<option value="MAT|${maintEsc(m.code)}">${maintEsc(m.name)} · ${maintEsc(m.unit)}</option>`).join('')}</optgroup>`).join('');
+  if(tab==='product'){
+    const product=materialProductDef(cfg,state.materialBomProduct)||products[0];
+    if(!product){main.innerHTML=head+'<div class="card empty-state"><b>등록된 완제품이 없습니다.</b><div class="hint" style="margin-top:8px">관리 → 기초데이터설정에서 완제품을 먼저 등록해주세요.</div></div>';}
+    else{
+      state.materialBomProduct=product.code;
+      const rows=bom.products[product.code]=bom.products[product.code]||[],used=rows.map(r=>r.code);
+      const basis=r=>r.mode==='PACK'?'생산수량 ÷ 값, 올림':r.mode==='ROLL'?'생산수량 ÷ 값 = 롤':'생산수량 × 값';
+      const body=rows.map((r,i)=>{const m=r.kind==='MIX'?null:pineMaterial(cfg,r.code),name=r.kind==='MIX'?(bom.mixes[r.code]||{}).name:m&&m.name,modes=pineModesFor(r.kind,m&&m.unit);return `<tr data-pine-row="${i}"><td>${r.kind==='MIX'?'반제품':maintEsc(m&&m.category||'-')}</td><td class="name">${maintEsc(name||'없는 품목')}<small>${maintEsc(r.code)}</small></td><td><select data-pine-mode>${modes.map(k=>`<option value="${k}" ${r.mode===k?'selected':''}>${PINE_BOM_MODES[k]}</option>`).join('')}</select></td><td><input data-pine-value inputmode="decimal" value="${r.value?fmtBomQty(r.value):''}"></td><td data-pine-basis>${basis(r)}</td><td><button class="del" data-pine-del>삭제</button></td></tr>`;}).join('');
+      const copyFrom=products.filter(p=>p.code!==product.code&&(bom.products[p.code]||[]).length);
+      main.innerHTML=head+`<div class="card"><div class="pine-pick"><label><b>완제품</b><select id="pineProduct">${products.map(p=>`<option value="${maintEsc(p.code)}" ${p.code===product.code?'selected':''}>${maintEsc(p.name)}${(bom.products[p.code]||[]).length?'':' (BOM 없음)'}</option>`).join('')}</select></label>${copyFrom.length?`<label><b>다른 품목 BOM 복사</b><select id="pineCopy"><option value="">선택</option>${copyFrom.map(p=>`<option value="${maintEsc(p.code)}">${maintEsc(p.name)}</option>`).join('')}</select></label>`:''}</div></div>
+      <div class="card"><h2><span class="dot"></span>완제품 1개에 드는 양</h2><div class="pine-pick" style="margin-bottom:12px"><select id="pineAddItem"><option value="">추가할 반제품·원부재료 선택</option><optgroup label="반제품">${Object.entries(bom.mixes).filter(([c])=>!used.includes(c)).map(([c,m])=>`<option value="MIX|${maintEsc(c)}">${maintEsc(m.name)}</option>`).join('')}</optgroup>${matOptions(used)}</select><button class="btn ghost" id="pineAdd">＋ 추가</button></div><div class="table-scroll"><table class="rep-table pine-bom-table"><tr><th>구분</th><th style="text-align:left">품목</th><th>계산방식</th><th>값</th><th>계산식</th><th>관리</th></tr>${body||'<tr><td colspan="6">등록된 항목이 없습니다.</td></tr>'}</table></div><div class="actions"><button class="btn" id="pineSave">BOM 저장</button></div></div>
+      <div class="card"><h2><span class="dot"></span>사용량 미리보기</h2><div class="pine-mix-info" style="margin:0 0 10px"><label>생산수량(EA)<input id="pineSimQty" inputmode="decimal" value="1,000"></label></div><div id="pineSim"></div></div>`;
+      const collect=()=>main.querySelectorAll('[data-pine-row]').forEach(tr=>{const r=rows[+tr.dataset.pineRow];r.mode=tr.querySelector('[data-pine-mode]').value||r.mode;r.value=numVal(tr.querySelector('[data-pine-value]'));tr.querySelector('[data-pine-basis]').textContent=basis(r);});
+      const sim=()=>{collect();document.getElementById('pineSim').innerHTML=pineUsageTables(cfg,[{itemCode:product.code,name:product.name,qty:numVal(document.getElementById('pineSimQty'))}]);};
+      document.getElementById('pineProduct').onchange=e=>{pineBomDraft=null;state.materialBomProduct=e.target.value;render();};
+      const copy=document.getElementById('pineCopy');if(copy)copy.onchange=async e=>{const from=materialProductDef(cfg,e.target.value);if(!from)return;if(rows.length&&!confirm(`${product.name}의 BOM을 ${from.name} BOM으로 바꿀까요?`)){e.target.value='';return;}bom.products[product.code]=JSON.parse(JSON.stringify(bom.products[from.code]));await save('BOM을 복사했습니다');};
+      document.getElementById('pineAdd').onclick=()=>{const [kind,code]=String(document.getElementById('pineAddItem').value).split('|');if(!code){toast('추가할 품목을 선택해주세요');return;}const m=kind==='MAT'?pineMaterial(cfg,code):null,modes=pineModesFor(kind,m&&m.unit);if(!modes.length){toast('⚠️ L·mL 단위 품목은 kg 또는 g으로 등록해주세요');return;}collect();rows.push({kind,code,mode:/박스|묶음/.test(m&&m.category||'')&&modes.includes('PACK')?'PACK':modes[0],value:0});pineBomDraft=bom;render();};
+      main.querySelectorAll('[data-pine-del]').forEach(b=>b.onclick=()=>{collect();rows.splice(+b.closest('tr').dataset.pineRow,1);pineBomDraft=bom;render();});
+      main.querySelectorAll('input[inputmode="decimal"]').forEach(attachCommaInput);
+      main.querySelectorAll('[data-pine-value],[data-pine-mode],#pineSimQty').forEach(el=>el.addEventListener('input',sim));sim();
+      document.getElementById('pineSave').onclick=()=>{collect();const bad=pineBomProblems(cfg,product.code);if(rows.length&&bad.length){toast('⚠️ '+bad[0]);return;}save(product.name+' BOM을 저장했습니다').catch(e=>toast('⚠️ 저장 실패: '+(e.message||e)));};
+    }
+  }else{
+    const codes=Object.keys(bom.mixes),code=codes.includes(state.pineMix)?state.pineMix:codes[0],mix=bom.mixes[code];state.pineMix=code||'';
+    const usedBy=products.filter(p=>(bom.products[p.code]||[]).some(r=>r.kind==='MIX'&&r.code===code)).map(p=>p.name);
+    main.innerHTML=head+`<div class="card"><div class="pine-pick"><label><b>반제품</b><select id="pineMix">${codes.map(c=>`<option value="${maintEsc(c)}" ${c===code?'selected':''}>${maintEsc(bom.mixes[c].name)} · ${maintEsc(c)}</option>`).join('')||'<option value="">등록된 반제품 없음</option>'}</select></label><button class="btn ghost" id="pineMixNew">＋ 반제품 추가</button></div>${mix?`<div class="pine-mix-info"><label>반제품명<input id="pineMixName" value="${maintEsc(mix.name)}"></label><label>배합 후 중량(kg)<input id="pineMixOut" inputmode="decimal" value="${mix.outputQty?fmtBomQty(mix.outputQty):''}"></label></div><div class="hint" style="margin-top:10px">쓰는 제품: ${maintEsc(usedBy.join(', ')||'없음')}</div>`:''}</div>${mix?`<div class="card"><h2><span class="dot"></span>1배합에 넣는 원재료</h2><div class="pine-pick" style="margin-bottom:12px"><select id="pineMixItem"><option value="">추가할 원재료 선택</option>${materials.filter(m=>processUnitInfo(m.unit).dimension==='mass'&&!mix.rows.some(r=>r.code===m.code)).map(m=>`<option value="${maintEsc(m.code)}">[${maintEsc(m.category)}] ${maintEsc(m.name)}</option>`).join('')}</select><button class="btn ghost" id="pineMixAdd">＋ 추가</button></div><div class="table-scroll"><table class="rep-table pine-bom-table"><tr><th>구분</th><th style="text-align:left">원재료</th><th>투입량(kg)</th><th>배합비</th><th>관리</th></tr>${mix.rows.map((r,i)=>{const m=pineMaterial(cfg,r.code);return `<tr data-mix-row="${i}"><td>${maintEsc(m&&m.category||'-')}</td><td class="name">${maintEsc(m&&m.name||'없는 품목')}<small>${maintEsc(r.code)}</small></td><td><input data-mix-qty inputmode="decimal" value="${r.qty?fmtBomQty(r.qty):''}"></td><td data-mix-pct></td><td><button class="del" data-mix-del>삭제</button></td></tr>`;}).join('')}<tr><td colspan="2"><b>합계</b></td><td><b id="pineMixSum"></b></td><td id="pineMixYield" colspan="2"></td></tr></table></div><div class="actions"><button class="btn ghost" id="pineMixDelete">반제품 삭제</button><button class="btn" id="pineMixSave">배합비 저장</button></div></div>`:''}`;
+    document.getElementById('pineMix').onchange=e=>{pineBomDraft=null;state.pineMix=e.target.value;render();};
+    document.getElementById('pineMixNew').onclick=()=>{const name=(prompt('반제품명을 입력해주세요. 예: 바질마요소스')||'').trim();if(!name)return;if(Object.values(bom.mixes).some(m=>m.name===name)){toast('이미 등록된 반제품입니다');return;}const next='SF-'+String(Math.max(0,...codes.map(c=>parseInt(c.split('-').pop())||0))+1).padStart(3,'0');bom.mixes[next]={name,outputQty:0,rows:[]};state.pineMix=next;pineBomDraft=bom;render();};
+    if(mix){
+      const collect=()=>{mix.name=document.getElementById('pineMixName').value.trim()||mix.name;mix.outputQty=numVal(document.getElementById('pineMixOut'));main.querySelectorAll('[data-mix-row]').forEach(tr=>mix.rows[+tr.dataset.mixRow].qty=numVal(tr.querySelector('[data-mix-qty]')));const sum=mix.rows.reduce((s,r)=>s+r.qty,0);main.querySelectorAll('[data-mix-row]').forEach(tr=>tr.querySelector('[data-mix-pct]').textContent=sum?(mix.rows[+tr.dataset.mixRow].qty/sum*100).toFixed(1)+'%':'-');document.getElementById('pineMixSum').textContent=sum.toLocaleString(undefined,{maximumFractionDigits:3})+' kg';document.getElementById('pineMixYield').textContent=sum&&mix.outputQty?`배합 후 ${(mix.outputQty/sum*100).toFixed(1)}%`:'';};
+      main.querySelectorAll('input[inputmode="decimal"]').forEach(attachCommaInput);main.querySelectorAll('input').forEach(el=>el.addEventListener('input',collect));collect();
+      document.getElementById('pineMixAdd').onclick=()=>{const c=document.getElementById('pineMixItem').value;if(!c){toast('원재료를 선택해주세요');return;}collect();mix.rows.push({code:c,qty:0});pineBomDraft=bom;render();};
+      main.querySelectorAll('[data-mix-del]').forEach(b=>b.onclick=()=>{collect();mix.rows.splice(+b.closest('tr').dataset.mixRow,1);pineBomDraft=bom;render();});
+      document.getElementById('pineMixSave').onclick=()=>{collect();const sum=mix.rows.reduce((s,r)=>s+r.qty,0);if(!mix.rows.length||mix.rows.some(r=>!(r.qty>0))||!(mix.outputQty>0)){toast('⚠️ 투입량과 배합 후 중량을 입력해주세요');return;}if(mix.outputQty>sum*1.0001){toast('⚠️ 배합 후 중량이 투입 합계보다 많습니다');return;}save(mix.name+' 배합비를 저장했습니다').catch(e=>toast('⚠️ 저장 실패: '+(e.message||e)));};
+      document.getElementById('pineMixDelete').onclick=()=>{if(usedBy.length){toast('⚠️ 제품 BOM에서 쓰고 있어 삭제할 수 없습니다');return;}if(!confirm(`${mix.name}을(를) 삭제할까요?`))return;delete bom.mixes[code];save('반제품을 삭제했습니다').catch(e=>toast('⚠️ 저장 실패: '+(e.message||e)));};
+    }
+  }
+  main.querySelectorAll('[data-pine-tab]').forEach(b=>b.onclick=()=>{pineBomDraft=null;state.pineBomTab=b.dataset.pineTab;render();});
+  document.getElementById('pineBomDown').onclick=()=>exportExcel(`${companyFilePrefix()}_BOM_${todayStr()}`,pineBomSheets(cfg));
+  document.getElementById('pineBomUp').onclick=()=>document.getElementById('pineBomFile').click();
+  document.getElementById('pineBomFile').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}),read=n=>wb.Sheets[n]?XLSX.utils.sheet_to_json(wb.Sheets[n],{defval:''}):[],next=pineBomFromRows(cfg,read('제품BOM'),read('반제품배합비'));if(!confirm(`제품 ${next.productCount}개, 반제품 ${next.mixCount}개의 BOM을 엑셀 내용으로 바꿀까요?`))return;cfg.pineBom=next.bom;await save('BOM 엑셀을 반영했습니다');}catch(err){toast('⚠️ '+(err.message||err));}finally{e.target.value='';}};
+}
+function pineBomSheets(cfg){
+  const b=cfg.pineBom,mat=c=>pineMaterial(cfg,c)||{};
+  return [{name:'제품BOM',rows:[['완제품코드','완제품명','구분','품목코드','품목명','계산방식','값'],...(cfg.items||[]).filter(x=>x.active!==false).flatMap(p=>(b.products[p.code]||[]).map(r=>[p.code,p.name,r.kind==='MIX'?'반제품':mat(r.code).category||'',r.code,r.kind==='MIX'?(b.mixes[r.code]||{}).name||'':mat(r.code).name||'',PINE_BOM_MODES[r.mode],r.value]))]},
+  {name:'반제품배합비',rows:[['반제품코드','반제품명','배합후중량(kg)','원재료코드','원재료명','투입량(kg)'],...Object.entries(b.mixes).flatMap(([c,m])=>m.rows.map(r=>[c,m.name,m.outputQty,r.code,mat(r.code).name||'',r.qty]))]}];
+}
+function pineBomFromRows(cfg,productRows,mixRows){
+  const next=JSON.parse(JSON.stringify(cfg.pineBom)),num=v=>+String(v).replace(/,/g,''),text=v=>String(v??'').trim(),seen=new Set(),mixSeen=new Set(),modeOf=Object.fromEntries(Object.entries(PINE_BOM_MODES).map(([k,v])=>[v,k]));
+  mixRows.forEach((r,i)=>{const at=`반제품배합비 ${i+2}행: `,code=text(r['반제품코드']),name=text(r['반제품명']),out=num(r['배합후중량(kg)']),m=pineMaterial(cfg,text(r['원재료코드'])),q=num(r['투입량(kg)']);if(!code||!name||!(out>0))throw new Error(at+'반제품코드·이름·배합 후 중량을 확인해주세요');if(!m||processUnitInfo(m.unit).dimension!=='mass')throw new Error(at+'원재료코드 또는 단위를 확인해주세요');if(!(q>0))throw new Error(at+'투입량을 확인해주세요');
+    if(!mixSeen.has(code)){mixSeen.add(code);next.mixes[code]={name,outputQty:out,rows:[]};}if(next.mixes[code].outputQty!==out)throw new Error(at+'같은 반제품의 배합 후 중량이 다릅니다');if(next.mixes[code].rows.some(x=>x.code===m.code))throw new Error(at+'원재료가 중복되었습니다');next.mixes[code].rows.push({code:m.code,qty:q});});
+  mixSeen.forEach(c=>{const m=next.mixes[c],sum=m.rows.reduce((s,r)=>s+r.qty,0);if(m.outputQty>sum*1.0001)throw new Error(m.name+': 배합 후 중량이 투입 합계보다 많습니다');});
+  productRows.forEach((r,i)=>{const at=`제품BOM ${i+2}행: `,p=materialProductDef(cfg,text(r['완제품코드'])),kind=text(r['구분'])==='반제품'?'MIX':'MAT',code=text(r['품목코드']),m=kind==='MAT'?pineMaterial(cfg,code):next.mixes[code],mode=modeOf[text(r['계산방식'])],value=num(r['값']);if(!p)throw new Error(at+'완제품코드를 확인해주세요');if(!m)throw new Error(at+'품목코드를 확인해주세요');if(!mode||!pineModesFor(kind,m.unit).includes(mode))throw new Error(at+'계산방식이 품목 단위와 맞지 않습니다');if(!(value>0))throw new Error(at+'값을 확인해주세요');
+    if(!seen.has(p.code)){seen.add(p.code);next.products[p.code]=[];}if(next.products[p.code].some(x=>x.code===code))throw new Error(at+'품목이 중복되었습니다');next.products[p.code].push({kind,code,mode,value});});
+  if(!seen.size&&!mixSeen.size)throw new Error('반영할 BOM이 없습니다');
+  return {bom:next,productCount:seen.size,mixCount:mixSeen.size};
+}
+// 생산입력 화면: 저장 전에 원부재료 사용량과 재고를 보여줍니다.
+async function mountPineProductionUsage(main,cfg){
+  const box=document.getElementById('pineProdUsage');if(!box)return ()=>{};
+  let stock=null;const paint=()=>{if(box.isConnected)box.innerHTML=pineUsageTables(cfg,draft.prod,stock);};paint();
+  Promise.all([loadAllRecords(),fetchMaterialPurchases()]).then(([records,purchases])=>{stock=materialStockAsOf(cfg,state.date,records.filter(r=>r.date!==state.date),purchases);paint();}).catch(()=>{});
+  main.querySelectorAll('input[data-f="qty"]').forEach(i=>i.addEventListener('input',paint));
+}
+function confirmPineProductionBom(cfg,rec){
+  if(!isPineBom(cfg))return true;
+  const bad=(rec.prod||[]).filter(p=>+p.qty>0).map(p=>({n:p.name,b:pineBomProblems(cfg,p.itemCode||p.name)})).filter(x=>x.b.length);
+  if(!bad.length)return true;
+  alert('BOM이 없거나 잘못된 품목이 있어 확정할 수 없습니다.\n\n'+bad.map(x=>`${x.n}: ${x.b.join(', ')}`).join('\n')+'\n\n관리 메뉴의 BOM 관리에서 먼저 등록해주세요.');
+  return false;
 }
 async function renderMaterialBom(main){
   const [cfg,records]=await Promise.all([loadConfig(),loadAllRecords().catch(()=>[])]);
@@ -22565,13 +22690,13 @@ async function renderMaterialMasterV2(main){
   const cfg=await loadConfig(),isPineProcess=cfg.bomEngine==='PROCESS_BOM_V1';if(!state.materialMasterSupplier&&cfg.materialSuppliers[0])state.materialMasterSupplier=cfg.materialSuppliers[0].code;let selected=cfg.materialSuppliers.find(s=>s.code===state.materialMasterSupplier)||cfg.materialSuppliers[0]||null;if(selected)state.materialMasterSupplier=selected.code;
   const supplierTabs=cfg.materialSuppliers.map(s=>`<button class="${selected&&s.code===selected.code?'active':''}" data-msel="${s.code}">${maintEsc(s.name||s.code)}</button>`).join('');
   const supplierForm=selected?`<div class="supplier-master-grid"><div class="maint-field"><label>고정코드</label><input id="msCode" value="${maintEsc(selected.code)}" disabled></div><div class="maint-field"><label>매입처명 *</label><input id="msName" value="${maintEsc(selected.name)}"></div><div class="maint-field"><label>사업자등록번호</label><input id="msBizNo" value="${maintEsc(selected.bizNo)}"></div><div class="maint-field"><label>대표자</label><input id="msCeo" value="${maintEsc(selected.ceoName)}"></div><div class="maint-field full"><label>주소</label><input id="msAddress" value="${maintEsc(selected.address)}"></div><div class="maint-field"><label>업태</label><input id="msBizType" value="${maintEsc(selected.bizType)}"></div><div class="maint-field"><label>종목</label><input id="msBizItem" value="${maintEsc(selected.bizItem)}"></div><div class="maint-field"><label>연락처</label><input id="msPhone" value="${maintEsc(selected.phone)}"></div><div class="maint-field"><label>담당자</label><input id="msContact" value="${maintEsc(selected.contact)}"></div><label class="master-check"><input type="checkbox" id="msActive" ${selected.active!==false?'checked':''}> 사용 중</label></div>`:'<div class="empty">등록된 매입처가 없습니다. 매입처 추가를 눌러주세요.</div>';
-  const unitOptions=value=>PROCESS_UNITS.map(u=>`<option value="${u}" ${normalizeProcessUnit(value)===u?'selected':''}>${u}</option>`).join('');
+  const unitOptions=value=>[...PROCESS_UNITS,'롤'].map(u=>`<option value="${u}" ${normalizeProcessUnit(value)===u?'selected':''}>${u}</option>`).join('');
   const materialRows=cfg.materials.map(m=>isPineProcess
     ?`<tr><td>${maintEsc(m.code)}</td><td><input data-mcat="${m.code}" value="${maintEsc(m.category)}"></td><td class="name"><input data-mname="${m.code}" value="${maintEsc(m.name)}" title="${maintEsc(m.name)}"></td><td><select data-munit="${m.code}">${unitOptions(m.unit||'kg')}</select></td><td><input data-mpackname="${m.code}" value="${maintEsc(m.purchasePackName||'')}" placeholder="포·박스·통"></td><td><input data-mpackqty="${m.code}" inputmode="decimal" value="${fmtNum(m.purchasePackQty)}"></td><td><select data-mpackunit="${m.code}">${unitOptions(m.purchasePackUnit||m.unit||'kg')}</select></td><td><input data-mprice="${m.code}" inputmode="decimal" value="${fmtNum(m.basePrice)}"></td><td><input data-mopen="${m.code}" inputmode="decimal" value="${fmtNum(m.openingQty)}" ${m.stockManaged===false?'disabled':''}></td><td><input type="checkbox" data-mstock="${m.code}" ${m.stockManaged!==false?'checked':''}></td><td><input type="checkbox" data-mactive="${m.code}" ${m.active!==false?'checked':''}></td></tr>`
     :`<tr><td>${maintEsc(m.code)}</td><td><input data-mcat="${m.code}" value="${maintEsc(m.category)}"></td><td class="name"><input data-mname="${m.code}" value="${maintEsc(m.name)}" title="${maintEsc(m.name)}"></td><td><input data-munit="${m.code}" value="${maintEsc(m.unit)}"></td><td><input data-mprice="${m.code}" inputmode="decimal" value="${fmtNum(m.basePrice)}"></td><td><input data-mopen="${m.code}" inputmode="decimal" value="${fmtNum(m.openingQty)}" ${m.stockManaged===false?'disabled':''}></td><td><input type="checkbox" data-mstock="${m.code}" ${m.stockManaged!==false?'checked':''}></td><td><input type="checkbox" data-mactive="${m.code}" ${m.active!==false?'checked':''}></td></tr>`).join('');
   const materialTitle=isPineProcess?'원재료·매입처 기초설정':'부자재·매입처 기초설정';
   const materialHead=isPineProcess?'<tr><th>코드</th><th>구분</th><th>원재료·소모품명</th><th>재고·BOM 단위</th><th>입고 포장명</th><th>포장당 수량</th><th>포장 환산단위</th><th>기준단가</th><th>기초재고</th><th>재고반영</th><th>사용</th></tr>':'<tr><th>코드</th><th>구분</th><th>부자재·소모품명</th><th>단위</th><th>기준단가</th><th>기초재고</th><th>재고반영</th><th>사용</th></tr>';
-  const materialHelp=isPineProcess?'원재료의 실제 재고·BOM 계산단위와 매입 포장단위를 함께 등록합니다. 예: 양파 / 재고단위 kg / 입고포장명 망 / 포장당 10 kg. 전처리 수율은 공정 BOM에서 품목별로 설정합니다.':'소모품은 매입내역과 금액만 기록하며 재고 수불부·BOM·생산사용량 계산에서는 제외됩니다. 첨부하신 최신 단가를 반영했습니다.';
+  const materialHelp=isPineProcess?'원재료의 실제 재고·BOM 계산단위와 매입 포장단위를 함께 등록합니다. 예: 양파 / 재고단위 kg / 입고포장명 망 / 포장당 10 kg. 포장 롤은 재고단위를 롤로 등록합니다. 배합비와 사용량은 BOM 관리에서 설정합니다.':'소모품은 매입내역과 금액만 기록하며 재고 수불부·BOM·생산사용량 계산에서는 제외됩니다. 첨부하신 최신 단가를 반영했습니다.';
   main.innerHTML=`<style>.material-master-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 14px}.material-master-tabs button{flex:0 0 auto;padding:10px 16px;min-height:42px;border:1px solid #d8e1ee;border-radius:9px;background:#fff;color:#173866;font-weight:700}.material-master-tabs button.active{background:#173866;color:#fff}.supplier-master-grid{display:grid;grid-template-columns:repeat(4,minmax(180px,1fr));gap:14px}.supplier-master-grid .full{grid-column:span 4}.supplier-master-grid input{height:44px;font-size:15px}.master-check{display:flex;gap:8px;align-items:center;font-weight:700}.material-master-table{min-width:${isPineProcess?'1780':'1320'}px;table-layout:fixed}.material-master-table th:nth-child(1){width:100px}.material-master-table th:nth-child(2){width:130px}.material-master-table th:nth-child(3){width:${isPineProcess?'300':'430'}px}.material-master-table th:nth-child(4){width:130px}.material-master-table th:nth-child(5),.material-master-table th:nth-child(6){width:150px}.material-master-table th:nth-child(7),.material-master-table th:nth-child(8){width:${isPineProcess?'145':'90'}px}.material-master-table input:not([type=checkbox]),.material-master-table select{width:100%;height:42px;min-width:0;font-size:15px;padding:8px 10px}.material-master-table td.name{min-width:${isPineProcess?'300':'430'}px}.material-master-actions{display:flex;gap:8px;flex-wrap:wrap}@media(max-width:800px){.supplier-master-grid{grid-template-columns:1fr}.supplier-master-grid .full{grid-column:auto}}
 /* V85: approval cover is a separate report surface */
 .closing-report-page .closing-approval-cover {
@@ -22638,7 +22763,7 @@ async function renderMaterialMasterV2(main){
     document.getElementById('materialExcelDown').onclick=()=>{collect();const materialHeaders=['원재료코드','구분','원재료명','재고BOM단위','입고포장명','포장당수량','포장환산단위','기준단가','기초재고','재고반영','사용'],supplierHeaders=['매입처코드','매입처명','사업자등록번호','대표자','주소','업태','종목','연락처','담당자','사용'];exportExcel(activeCompanyUi().shortName+'_원재료_매입처_기초설정.xlsx',[
       {name:'원재료',rows:[materialHeaders,...cfg.materials.map(m=>[m.code,m.category,m.name,m.unit,m.purchasePackName||'',m.purchasePackQty||0,m.purchasePackUnit||m.unit,m.basePrice||0,m.openingQty||0,m.stockManaged!==false?'Y':'N',m.active!==false?'Y':'N'])]},
       {name:'매입처',rows:[supplierHeaders,...cfg.materialSuppliers.map(s=>[s.code,s.name,s.bizNo||'',s.ceoName||'',s.address||'',s.bizType||'',s.bizItem||'',s.phone||'',s.contact||'',s.active!==false?'Y':'N'])]},
-      {name:'작성안내',rows:[['구분','안내'],['단위','kg, g, L, mL, EA 중 하나를 입력합니다.'],['입고포장 예시','양파 / 입고포장명=망 / 포장당수량=10 / 포장환산단위=kg'],['반영방식','원재료코드와 매입처코드를 기준으로 전체 기초목록을 교체합니다. 기존 거래기록은 삭제하지 않습니다.']]}
+      {name:'작성안내',rows:[['구분','안내'],['단위','kg, g, L, mL, EA, 롤 중 하나를 입력합니다.'],['입고포장 예시','양파 / 입고포장명=망 / 포장당수량=10 / 포장환산단위=kg'],['반영방식','원재료코드와 매입처코드를 기준으로 전체 기초목록을 교체합니다. 기존 거래기록은 삭제하지 않습니다.']]}
     ]);};
     document.getElementById('materialExcelUp').onclick=()=>{const input=document.createElement('input');input.type='file';input.accept='.xlsx,.xls';input.onchange=async()=>{const file=input.files&&input.files[0];if(!file)return;try{const wb=XLSX.read(await file.arrayBuffer(),{type:'array'}),materialSheet=wb.Sheets['원재료'],supplierSheet=wb.Sheets['매입처'];if(!materialSheet){toast('⚠️ 원재료 시트를 찾을 수 없습니다.');return;}const rows=XLSX.utils.sheet_to_json(materialSheet,{defval:''}),seen=new Set(),nextMaterials=rows.map((r,i)=>{const code=String(r['원재료코드']||'').trim(),name=String(r['원재료명']||'').trim(),unit=normalizeProcessUnit(r['재고BOM단위']),packUnit=normalizeProcessUnit(r['포장환산단위']||r['재고BOM단위']);if(!code||!name||!unit||!packUnit)throw new Error(`${i+2}행의 코드·원재료명·단위를 확인해주세요.`);if(seen.has(code))throw new Error(`${i+2}행 원재료코드가 중복됩니다: ${code}`);seen.add(code);return {code,category:String(r['구분']||'기타').trim()||'기타',name,unit,purchasePackName:String(r['입고포장명']||'').trim(),purchasePackQty:+String(r['포장당수량']||0).replace(/,/g,'')||0,purchasePackUnit:packUnit,basePrice:+String(r['기준단가']||0).replace(/,/g,'')||0,openingQty:+String(r['기초재고']||0).replace(/,/g,'')||0,stockManaged:String(r['재고반영']||'Y').toUpperCase()!=='N',active:String(r['사용']||'Y').toUpperCase()!=='N'};});let nextSuppliers=cfg.materialSuppliers;if(supplierSheet){const supplierRows=XLSX.utils.sheet_to_json(supplierSheet,{defval:''}),supplierSeen=new Set();nextSuppliers=supplierRows.map((r,i)=>{const code=String(r['매입처코드']||'').trim(),name=String(r['매입처명']||'').trim();if(!code||!name)throw new Error(`매입처 ${i+2}행의 코드·매입처명을 확인해주세요.`);if(supplierSeen.has(code))throw new Error(`매입처코드가 중복됩니다: ${code}`);supplierSeen.add(code);return {code,name,bizNo:String(r['사업자등록번호']||''),ceoName:String(r['대표자']||''),address:String(r['주소']||''),bizType:String(r['업태']||''),bizItem:String(r['종목']||''),phone:String(r['연락처']||''),contact:String(r['담당자']||''),active:String(r['사용']||'Y').toUpperCase()!=='N'};});}if(!confirm(`원재료 ${nextMaterials.length}개${supplierSheet?`, 매입처 ${nextSuppliers.length}개`:''}를 기초설정에 반영할까요?`))return;cfg.materials=nextMaterials;cfg.materialSuppliers=nextSuppliers;cfg.purchaseSuppliers=nextSuppliers.map(x=>({...x}));await saveConfig(cfg);cache=null;state.materialMasterSupplier=nextSuppliers[0]&&nextSuppliers[0].code||'';toast('엑셀 기초설정을 반영했습니다.');render();}catch(e){toast('⚠️ '+(e.message||e));}};input.click();};
   }
@@ -28020,7 +28145,7 @@ function buildMaterialUsageSnapshotV182(rec,cfg){
     productMaterials.push({itemCode,name,qty,materials:rowMaterials});
   });
   // schemaVersion 1을 유지해 기존 재고계산과 완전 호환하면서 제품별 상세만 추가합니다.
-  return {schemaVersion:1,capturedAt:new Date().toISOString(),materials,products,productMaterials};
+  return {schemaVersion:1,capturedAt:new Date().toISOString(),materials,products,productMaterials,...(isPineBom(cfg)?{mixes:pineMixUsage(cfg,rec&&rec.prod)}:{})};
 }
 
 // 기존 실사자료는 과거 계산방식을 보존하기 위해 업무 시작 전으로 간주합니다.
@@ -28139,6 +28264,7 @@ renderLogisticsLedgerPage=async function(main,canEdit){await renderLogisticsLedg
 // ============================================================================
 const MATERIAL_USAGE_COST_TYPES_V184=['컵','리드필름','뚜껑','박스','패드','파우치'];
 function materialUsageCostTypeV184(material){
+  if(activeCompanyCode==='PINEFROZEN')return String(material&&material.category||'기타').trim()||'기타';
   const text=`${material&&material.category||''} ${material&&material.name||''}`.replace(/\s/g,'').toLowerCase();
   if(/리드필름|리드지/.test(text))return '리드필름';
   if(/뚜껑|컵리드/.test(text))return '뚜껑';
@@ -28148,6 +28274,7 @@ function materialUsageCostTypeV184(material){
   if(/컵/.test(text))return '컵';
   return '';
 }
+function materialUsageCostTypeListV192(cfg){return isPineBom(cfg)?[...new Set(materialUsageCostPureMaterialsV184(cfg).map(materialUsageCostTypeV184))]:MATERIAL_USAGE_COST_TYPES_V184;}
 function materialUsageCostPureMaterialsV184(cfg){
   return (cfg.materials||[]).filter(m=>m.active!==false&&m.stockManaged!==false&&materialUsageCostTypeV184(m));
 }
@@ -28233,7 +28360,6 @@ async function renderMaterialProductUsageCostV184(main){
     loadAllRecords().catch(()=>[]),
     fetchMaterialPurchases().catch(()=>[])
   ]);
-  if(cfg.bomEngine==='PROCESS_BOM_V1'){main.innerHTML='<div class="topbar"><h1>품목별 원·부재료 사용원가</h1></div><div class="card empty-state"><div class="big">⚙️</div>공정 BOM 방식의 품목별 원재료원가는 별도 계산엔진 적용 후 제공됩니다.</div>';return;}
   state.materialUsageCostMonth=state.materialUsageCostMonth||todayStr().slice(0,7);state.materialUsageCostMode=state.materialUsageCostMode||'general';state.materialUsageCostProduct=state.materialUsageCostProduct||'';state.materialUsageCostType=state.materialUsageCostType||'';state.materialUsageCostMaterial=state.materialUsageCostMaterial||'';state.materialUsageCostKind=state.materialUsageCostKind||'';
   const month=state.materialUsageCostMonth,mode=state.materialUsageCostMode,model=materialUsageCostModelV184(cfg,month,records,purchases),allDetails=model.products.flatMap(p=>p.details),productMap=Object.fromEntries(model.products.map(p=>[p.productCode,p]));
   const type=state.materialUsageCostType||'',kind=state.materialUsageCostKind||'',productCode=state.materialUsageCostProduct||'',materialOptions=[...new Map(allDetails.filter(d=>!type||d.materialType===type).map(d=>[d.materialCode,d])).values()].sort((a,b)=>a.materialName.localeCompare(b.materialName,'ko'));
@@ -28242,7 +28368,7 @@ async function renderMaterialProductUsageCostV184(main){
   filteredDetails.forEach(d=>{const product=productMap[d.productCode];if(!summaryMap.has(d.productCode))summaryMap.set(d.productCode,{productCode:d.productCode,productName:d.productName,finishedQty:product&&product.finishedQty||0,materialCodes:new Set(),bomCost:0,lossCost:0,actualCost:0});const s=summaryMap.get(d.productCode);s.materialCodes.add(d.materialCode);s.bomCost+=d.bomCost;s.lossCost+=d.lossCost;s.actualCost+=d.actualCost;});
   const summaries=[...summaryMap.values()].sort((a,b)=>a.productName.localeCompare(b.productName,'ko')),totalFinished=summaries.reduce((sum,x)=>sum+x.finishedQty,0),totalBom=summaries.reduce((sum,x)=>sum+x.bomCost,0),totalLoss=summaries.reduce((sum,x)=>sum+x.lossCost,0),totalActual=summaries.reduce((sum,x)=>sum+x.actualCost,0),uniqueMaterials=new Set(filteredDetails.map(d=>d.materialCode)).size,closeLabel=model.baseline?'기초확정':model.fullClose?'실사확정':model.ledger.checkpoint?'실사입력중':'미등록';
   const productOptions=model.products.slice().sort((a,b)=>a.productName.localeCompare(b.productName,'ko')).map(p=>`<option value="${maintEsc(p.productCode)}" ${productCode===p.productCode?'selected':''}>${maintEsc(p.productName)}</option>`).join(''),materialOptionsHtml=materialOptions.map(d=>`<option value="${maintEsc(d.materialCode)}" ${materialCode===d.materialCode?'selected':''}>${maintEsc(d.materialName)} · ${maintEsc(d.materialCode)}</option>`).join('');
-  const typeChips=['',...MATERIAL_USAGE_COST_TYPES_V184].map(v=>`<button type="button" class="usage-type-chip ${type===v?'active':''}" data-usage-type="${maintEsc(v)}">${v||'전체'}</button>`).join('');
+  const typeChips=['',...materialUsageCostTypeListV192(cfg)].map(v=>`<button type="button" class="usage-type-chip ${type===v?'active':''}" data-usage-type="${maintEsc(v)}">${v||'전체'}</button>`).join('');
   const info=mode==='general'?'<b>BOM 기준 참고조회</b> · 생산확정 수량과 확정 당시 BOM 기준 사용량입니다. 월말 실사 LOSS는 포함하지 않습니다.':'<b>월마감 실사 반영조회</b> · 전용 부자재 LOSS는 해당 완제품에 직접 반영하고, 공통 부자재 LOSS는 해당 월의 완제품별 BOM 사용량 비율로 배부합니다.';
   const metricCards=mode==='general'?`<div class="cbox"><div class="lbl">조회 생산량</div><div class="val">${materialUsageCostQtyV184(totalFinished,'EA')}</div></div><div class="cbox"><div class="lbl">순수 부자재</div><div class="val">${uniqueMaterials.toLocaleString()}종</div></div><div class="cbox"><div class="lbl">BOM 사용비용</div><div class="val">${materialUsageCostMoneyV184(totalBom)}</div></div><div class="cbox"><div class="lbl">조회 상태</div><div class="val">일반조회</div></div>`:`<div class="cbox"><div class="lbl">BOM 사용비용</div><div class="val">${materialUsageCostMoneyV184(totalBom)}</div></div><div class="cbox"><div class="lbl">배부 LOSS 비용</div><div class="val usage-loss">${materialUsageCostMoneyV184(totalLoss)}</div></div><div class="cbox"><div class="lbl">실제 사용비용</div><div class="val">${materialUsageCostMoneyV184(totalActual)}</div></div><div class="cbox"><div class="lbl">LOSS 비용률</div><div class="val">${materialUsageCostPercentV184(totalBom?totalLoss/totalBom*100:0)}</div></div>`;
   const summaryHead=mode==='general'?'<tr><th>완제품</th><th>생산수량</th><th>사용 부자재</th><th>BOM 사용비용</th><th>EA당 부자재원가</th><th>기준</th></tr>':'<tr><th>완제품</th><th>생산수량</th><th>BOM 사용비용</th><th>배부 LOSS 비용</th><th>실제 사용비용</th><th>EA당 실제원가</th><th>LOSS 비용률</th><th>마감</th></tr>';
@@ -28250,7 +28376,7 @@ async function renderMaterialProductUsageCostV184(main){
   const detailHead=mode==='general'?'<tr><th>완제품</th><th>부자재 코드</th><th>부자재명</th><th>종류</th><th>구분</th><th>BOM 사용량</th><th>평균단가</th><th>BOM 사용비용</th></tr>':'<tr><th>완제품</th><th>부자재 코드</th><th>부자재명</th><th>종류</th><th>구분</th><th>BOM 사용량</th><th>배부비율</th><th>배부 LOSS</th><th>실제 사용량</th><th>평균단가</th><th>BOM 비용</th><th>LOSS 비용</th><th>실제 사용비용</th></tr>';
   const detailRows=filteredDetails.slice().sort((a,b)=>a.productName.localeCompare(b.productName,'ko')||a.materialName.localeCompare(b.materialName,'ko')).map(d=>mode==='general'?`<tr><td class="name">${maintEsc(d.productName)}</td><td>${maintEsc(d.materialCode)}</td><td class="name">${maintEsc(d.materialName)}</td><td>${maintEsc(d.materialType)}</td><td><span class="usage-badge ${d.kind==='공통'?'shared':'dedicated'}">${d.kind}</span></td><td>${materialUsageCostQtyV184(d.bomQty,d.unit)}</td><td>${materialUsageCostMoneyV184(d.avgPrice)}</td><td class="usage-money">${materialUsageCostMoneyV184(d.bomCost)}</td></tr>`:`<tr><td class="name">${maintEsc(d.productName)}</td><td>${maintEsc(d.materialCode)}</td><td class="name">${maintEsc(d.materialName)}</td><td>${maintEsc(d.materialType)}</td><td><span class="usage-badge ${d.kind==='공통'?'shared':'dedicated'}">${d.kind}</span></td><td>${materialUsageCostQtyV184(d.bomQty,d.unit)}</td><td>${materialUsageCostPercentV184(d.allocationRatio*100)}</td><td class="usage-loss">${materialUsageCostQtyV184(d.lossQty,d.unit)}</td><td>${materialUsageCostQtyV184(d.actualQty,d.unit)}</td><td>${materialUsageCostMoneyV184(d.avgPrice)}</td><td>${materialUsageCostMoneyV184(d.bomCost)}</td><td class="usage-loss">${materialUsageCostMoneyV184(d.lossCost)}</td><td class="usage-money">${materialUsageCostMoneyV184(d.actualCost)}</td></tr>`).join('');
   const closeIncomplete=mode==='closed'&&!model.fullClose,required=model.requiredRows.length;
-  main.innerHTML=`<div class="topbar"><div><h1>품목별 부자재 사용원가</h1><div class="sub">완제품별 순수 부자재 사용량과 비용을 조회합니다.</div></div><div class="usage-mode-tabs"><button type="button" data-usage-mode="general" class="${mode==='general'?'active':''}">일반조회</button><button type="button" data-usage-mode="closed" class="${mode==='closed'?'active':''}">월마감 후 조회</button></div></div><div class="usage-info ${mode==='closed'?'closed':''}">${info}</div>${model.legacyAllocationCount?`<div class="usage-info warning">기존 생산확정 자료 ${model.legacyAllocationCount}건은 당시 제품별 부자재 상세 스냅샷이 없어, 저장된 총사용량을 완제품별 BOM 비율로 배분했습니다. 신규 확정자료부터는 제품별 사용량이 직접 저장됩니다.</div>`:''}<div class="usage-type-chips">${typeChips}</div><div class="usage-filter-grid"><label><span class="filter-label">조회월</span><input type="month" id="usageCostMonth" value="${month}"></label><label><span class="filter-label">완제품 품목</span><select id="usageCostProduct"><option value="">전체 품목</option>${productOptions}</select></label><label><span class="filter-label">부자재 종류</span><select id="usageCostType"><option value="">전체 종류</option>${MATERIAL_USAGE_COST_TYPES_V184.map(v=>`<option value="${v}" ${type===v?'selected':''}>${v}</option>`).join('')}</select></label><label><span class="filter-label">부자재 품목</span><select id="usageCostMaterial"><option value="">전체 부자재</option>${materialOptionsHtml}</select></label><label><span class="filter-label">부자재 구분</span><select id="usageCostKind"><option value="">전체</option><option value="전용" ${kind==='전용'?'selected':''}>전용</option><option value="공통" ${kind==='공통'?'selected':''}>공통</option></select></label><button type="button" class="btn ghost" id="usageCostReset">초기화</button></div><div class="cat-report">${metricCards}</div>${closeIncomplete?`<div class="card"><div class="section-head"><h2><span class="dot"></span>월마감 후 조회 준비상태</h2><span class="usage-badge pending">${closeLabel}</span></div><div class="usage-close-state"><div><span>실사 입력 품목</span><b>${model.enteredCount}/${required}</b></div><div><span>기준일</span><b>${model.range.end}</b></div><div><span>마감상태</span><b>${closeLabel}</b></div></div><div class="usage-info warning">순수 부자재의 월말 실사재고가 모두 입력되어야 LOSS를 완제품별로 배부할 수 있습니다. 일반조회는 계속 사용할 수 있습니다.</div><div class="actions"><button type="button" class="btn" id="usageGoStocktake">재고실사·월마감 입력</button></div></div>`:`<div id="captureArea"><div class="usage-summary-title"><h2>${mode==='general'?'완제품별 BOM 사용원가':'완제품별 실제 부자재 사용원가'}</h2><span>${mode==='general'?'LOSS 제외 · 생산확정 자료 기준':'실사 LOSS 배부 반영 · '+closeLabel}</span></div><div class="table-scroll"><table class="rep-table sticky-name-table" style="min-width:${mode==='general'?'1080':'1380'}px">${summaryHead}${summaryRows||`<tr><td colspan="${mode==='general'?6:8}" class="empty-state">조건에 맞는 완제품 사용자료가 없습니다.</td></tr>`}<tr class="total"><td class="name">합계</td><td>${materialUsageCostQtyV184(totalFinished,'EA')}</td>${mode==='general'?`<td>${uniqueMaterials}종</td><td>${materialUsageCostMoneyV184(totalBom)}</td><td>${materialUsageCostMoneyV184(totalFinished?totalBom/totalFinished:0).replace('원','원/EA')}</td><td>-</td>`:`<td>${materialUsageCostMoneyV184(totalBom)}</td><td>${materialUsageCostMoneyV184(totalLoss)}</td><td>${materialUsageCostMoneyV184(totalActual)}</td><td>${materialUsageCostMoneyV184(totalFinished?totalActual/totalFinished:0).replace('원','원/EA')}</td><td>${materialUsageCostPercentV184(totalBom?totalLoss/totalBom*100:0)}</td><td>-</td>`}</tr></table></div><div class="card" style="margin-top:16px"><div class="section-head"><h2><span class="dot"></span>${productCode?(productMap[productCode]&&maintEsc(productMap[productCode].productName)||'선택 품목'):'완제품별'} 부자재 상세</h2><span class="hint">${mode==='general'?'BOM 사용량 기준':'실사 LOSS 반영'}</span></div><div class="table-scroll"><table class="rep-table" style="min-width:${mode==='general'?'1320':'1880'}px">${detailHead}${detailRows||`<tr><td colspan="${mode==='general'?8:13}" class="empty-state">조건에 맞는 부자재 상세가 없습니다.</td></tr>`}</table></div></div>${model.unallocatedLossCost&&mode==='closed'?`<div class="usage-info warning">생산 BOM 사용량이 없어 완제품에 배부하지 못한 LOSS: ${materialUsageCostQtyV184(model.unallocatedLossQty)} · ${materialUsageCostMoneyV184(model.unallocatedLossCost)}</div>`:''}</div><div class="usage-exclusion"><b>계산 포함</b> 컵 · 리드필름 · 뚜껑 · 박스 · 패드 · 파우치 중 BOM에 연결된 재고관리 부자재<br><b>계산 제외</b> 공용 비닐 · 공용 테이프 · 공용 파렛트 · 작업용 소모품 · 운송보조자재</div><div class="actions"><button type="button" class="btn ghost" id="usageCostPrint">🖨 인쇄(A4 가로)</button><button type="button" class="btn ghost" id="usageCostExcel">📊 엑셀로 저장</button><button type="button" class="btn" id="usageCostImage">📷 이미지로 저장</button></div>`}`;
+  main.innerHTML=`<div class="topbar"><div><h1>품목별 부자재 사용원가</h1><div class="sub">완제품별 순수 부자재 사용량과 비용을 조회합니다.</div></div><div class="usage-mode-tabs"><button type="button" data-usage-mode="general" class="${mode==='general'?'active':''}">일반조회</button><button type="button" data-usage-mode="closed" class="${mode==='closed'?'active':''}">월마감 후 조회</button></div></div><div class="usage-info ${mode==='closed'?'closed':''}">${info}</div>${model.legacyAllocationCount?`<div class="usage-info warning">기존 생산확정 자료 ${model.legacyAllocationCount}건은 당시 제품별 부자재 상세 스냅샷이 없어, 저장된 총사용량을 완제품별 BOM 비율로 배분했습니다. 신규 확정자료부터는 제품별 사용량이 직접 저장됩니다.</div>`:''}<div class="usage-type-chips">${typeChips}</div><div class="usage-filter-grid"><label><span class="filter-label">조회월</span><input type="month" id="usageCostMonth" value="${month}"></label><label><span class="filter-label">완제품 품목</span><select id="usageCostProduct"><option value="">전체 품목</option>${productOptions}</select></label><label><span class="filter-label">부자재 종류</span><select id="usageCostType"><option value="">전체 종류</option>${materialUsageCostTypeListV192(cfg).map(v=>`<option value="${v}" ${type===v?'selected':''}>${v}</option>`).join('')}</select></label><label><span class="filter-label">부자재 품목</span><select id="usageCostMaterial"><option value="">전체 부자재</option>${materialOptionsHtml}</select></label><label><span class="filter-label">부자재 구분</span><select id="usageCostKind"><option value="">전체</option><option value="전용" ${kind==='전용'?'selected':''}>전용</option><option value="공통" ${kind==='공통'?'selected':''}>공통</option></select></label><button type="button" class="btn ghost" id="usageCostReset">초기화</button></div><div class="cat-report">${metricCards}</div>${closeIncomplete?`<div class="card"><div class="section-head"><h2><span class="dot"></span>월마감 후 조회 준비상태</h2><span class="usage-badge pending">${closeLabel}</span></div><div class="usage-close-state"><div><span>실사 입력 품목</span><b>${model.enteredCount}/${required}</b></div><div><span>기준일</span><b>${model.range.end}</b></div><div><span>마감상태</span><b>${closeLabel}</b></div></div><div class="usage-info warning">순수 부자재의 월말 실사재고가 모두 입력되어야 LOSS를 완제품별로 배부할 수 있습니다. 일반조회는 계속 사용할 수 있습니다.</div><div class="actions"><button type="button" class="btn" id="usageGoStocktake">재고실사·월마감 입력</button></div></div>`:`<div id="captureArea"><div class="usage-summary-title"><h2>${mode==='general'?'완제품별 BOM 사용원가':'완제품별 실제 부자재 사용원가'}</h2><span>${mode==='general'?'LOSS 제외 · 생산확정 자료 기준':'실사 LOSS 배부 반영 · '+closeLabel}</span></div><div class="table-scroll"><table class="rep-table sticky-name-table" style="min-width:${mode==='general'?'1080':'1380'}px">${summaryHead}${summaryRows||`<tr><td colspan="${mode==='general'?6:8}" class="empty-state">조건에 맞는 완제품 사용자료가 없습니다.</td></tr>`}<tr class="total"><td class="name">합계</td><td>${materialUsageCostQtyV184(totalFinished,'EA')}</td>${mode==='general'?`<td>${uniqueMaterials}종</td><td>${materialUsageCostMoneyV184(totalBom)}</td><td>${materialUsageCostMoneyV184(totalFinished?totalBom/totalFinished:0).replace('원','원/EA')}</td><td>-</td>`:`<td>${materialUsageCostMoneyV184(totalBom)}</td><td>${materialUsageCostMoneyV184(totalLoss)}</td><td>${materialUsageCostMoneyV184(totalActual)}</td><td>${materialUsageCostMoneyV184(totalFinished?totalActual/totalFinished:0).replace('원','원/EA')}</td><td>${materialUsageCostPercentV184(totalBom?totalLoss/totalBom*100:0)}</td><td>-</td>`}</tr></table></div><div class="card" style="margin-top:16px"><div class="section-head"><h2><span class="dot"></span>${productCode?(productMap[productCode]&&maintEsc(productMap[productCode].productName)||'선택 품목'):'완제품별'} 부자재 상세</h2><span class="hint">${mode==='general'?'BOM 사용량 기준':'실사 LOSS 반영'}</span></div><div class="table-scroll"><table class="rep-table" style="min-width:${mode==='general'?'1320':'1880'}px">${detailHead}${detailRows||`<tr><td colspan="${mode==='general'?8:13}" class="empty-state">조건에 맞는 부자재 상세가 없습니다.</td></tr>`}</table></div></div>${model.unallocatedLossCost&&mode==='closed'?`<div class="usage-info warning">생산 BOM 사용량이 없어 완제품에 배부하지 못한 LOSS: ${materialUsageCostQtyV184(model.unallocatedLossQty)} · ${materialUsageCostMoneyV184(model.unallocatedLossCost)}</div>`:''}</div><div class="usage-exclusion"><b>계산 포함</b> 컵 · 리드필름 · 뚜껑 · 박스 · 패드 · 파우치 중 BOM에 연결된 재고관리 부자재<br><b>계산 제외</b> 공용 비닐 · 공용 테이프 · 공용 파렛트 · 작업용 소모품 · 운송보조자재</div><div class="actions"><button type="button" class="btn ghost" id="usageCostPrint">🖨 인쇄(A4 가로)</button><button type="button" class="btn ghost" id="usageCostExcel">📊 엑셀로 저장</button><button type="button" class="btn" id="usageCostImage">📷 이미지로 저장</button></div>`}`;
   main.querySelectorAll('[data-usage-mode]').forEach(button=>button.onclick=()=>{state.materialUsageCostMode=button.dataset.usageMode;render();});
   main.querySelectorAll('[data-usage-type]').forEach(button=>button.onclick=()=>{state.materialUsageCostType=button.dataset.usageType;state.materialUsageCostMaterial='';render();});
   document.getElementById('usageCostMonth').onchange=e=>{state.materialUsageCostMonth=e.target.value;state.materialUsageCostProduct='';state.materialUsageCostMaterial='';render();};

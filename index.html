@@ -29755,7 +29755,11 @@ function hrv1SetWage(model,code,month,key,value){
 }
 function hrv1PrevMonth(month){const[y,m]=month.split('-').map(Number);const d=new Date(y,m-2,1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
 function hrv1EmptyRecord(){return Object.fromEntries(HRV1_TYPES.map(type=>[type,{}]));}
+// v195: 직원 초기 명단·근무·시급은 블루파인 자료이므로 다른 회사는 빈 명단으로 시작합니다.
+function hrv1CodePrefix(){return activeCompanyCode==='PINEFROZEN'?'PF-':'BP-';}
+function hrv1Departments(current){const base=activeCompanyCode==='PINEFROZEN'?['생산팀','구매자재팀','품질팀','관리팀']:['생산팀','물류팀','품질팀','관리팀'];return activeCompanyCode==='PINEFROZEN'&&current&&!base.includes(current)?[...base,current]:base;}
 function hrv1SeedModel(){
+  if(activeCompanyCode&&activeCompanyCode!=='BLUEPINE')return{version:1,employees:[],monthly:{},rosters:{},wages:{},rates:{over:1.5,night:.5,special:1.5,specialOver:2},holidays:{},updatedAt:''};
   const employees=[
     {code:'BP-001',name:'최련',join:'2021-10-01',exit:'',dept:'생산팀',position:'반장',nationality:'대한민국',employment:'정규직',standard:8,status:'재직'},
     {code:'BP-002',name:'허광철',join:'2024-02-01',exit:'',dept:'생산팀',position:'사원',nationality:'대한민국',employment:'정규직',standard:8,status:'재직'},
@@ -30235,7 +30239,7 @@ async function renderHrEmployeesV1(main){
     ${field('성명',`<input data-key="name" value="${maintEsc(editing.name||'')}" placeholder="이름 입력">`)}
     ${field('입사일',`<input data-key="join" type="date" min="1990-01-01" max="2100-12-31" value="${editing.join||''}">`)}
     ${field('퇴사일',`<input data-key="exit" type="date" min="1990-01-01" max="2100-12-31" value="${editing.exit||''}">`)}
-    ${field('부서',`<select data-key="dept">${['생산팀','물류팀','품질팀','관리팀'].map(value=>`<option ${editing.dept===value?'selected':''}>${value}</option>`).join('')}</select>`)}
+    ${field('부서',`<select data-key="dept">${hrv1Departments(editing.dept).map(value=>`<option ${editing.dept===value?'selected':''}>${value}</option>`).join('')}</select>`)}
     ${field('직책',`<input data-key="position" value="${maintEsc(editing.position||'')}">`)}
     ${field('국적',`<input data-key="nationality" value="${maintEsc(editing.nationality||'')}">`)}
     ${field('고용형태',`<select data-key="employment">${['정규직','계약직','일용직','아르바이트'].map(value=>`<option ${editing.employment===value?'selected':''}>${value}</option>`).join('')}</select>`)}
@@ -30258,7 +30262,7 @@ async function renderHrEmployeesV1(main){
   document.getElementById('hrv1EmployeeSearch').onkeydown=event=>{if(event.key==='Enter'){state.hrEmployeeSearch=event.target.value.trim();render();}};
   document.getElementById('hrv1HideInactive').onchange=event=>{state.hrHideInactive=event.target.checked;render();};
   document.getElementById('hrv1HideRetired').onchange=event=>{state.hrHideRetired=event.target.checked;render();};
-  document.getElementById('hrv1AddEmployee').onclick=()=>{let number=1;while(model.employees.some(employee=>employee.code===`BP-${String(number).padStart(3,'0')}`))number++;const code=`BP-${String(number).padStart(3,'0')}`;model.employees.push({code,name:'',join:todayStr(),exit:'',dept:'생산팀',position:'사원',nationality:'대한민국',employment:'정규직',standard:8,status:'재직',memo:'',active:'사용'});model.wages[code]={hourly:0,meal:0,transport:0,position:0,other:0};model.wageHistory[code]=[{from:'2000-01',hourly:0,meal:0,transport:0,position:0,other:0}];hrv1MarkDirty();state.hrEditCode=code;render();toast('직원을 추가했습니다. 오른쪽에서 이름 등을 입력하고 저장하세요.');};
+  document.getElementById('hrv1AddEmployee').onclick=()=>{let number=1;while(model.employees.some(employee=>employee.code===`${hrv1CodePrefix()}${String(number).padStart(3,'0')}`))number++;const code=`${hrv1CodePrefix()}${String(number).padStart(3,'0')}`;model.employees.push({code,name:'',join:todayStr(),exit:'',dept:'생산팀',position:'사원',nationality:'대한민국',employment:'정규직',standard:8,status:'재직',memo:'',active:'사용'});model.wages[code]={hourly:0,meal:0,transport:0,position:0,other:0};model.wageHistory[code]=[{from:'2000-01',hourly:0,meal:0,transport:0,position:0,other:0}];hrv1MarkDirty();state.hrEditCode=code;render();toast('직원을 추가했습니다. 오른쪽에서 이름 등을 입력하고 저장하세요.');};
   main.querySelectorAll('[data-hr-employee]').forEach(row=>row.querySelectorAll('[data-key]').forEach(input=>input.onchange=()=>{const employee=model.employees.find(item=>item.code===row.dataset.hrEmployee);if(!employee)return;hrv1MarkDirty();
     if(input.dataset.key==='name'){const prevName=String(employee.name||'').trim(),nextName=input.value.trim();if(prevName&&prevName!=='신규 직원'&&nextName!==prevName&&hrv1HasHistory(model,employee.code)&&!confirm(`'${prevName}' 직원은 과거 근무기록이 있습니다.\n이름을 바꾸면 과거 근무기록도 '${nextName||'(빈 이름)'}' 이름으로 표시됩니다.\n\n같은 사람의 이름 수정이면 [확인]\n다른 사람이면 [취소] 후 '＋ 직원 추가'로 새로 등록하세요.`)){input.value=employee.name||'';return;}}
     if((input.dataset.key==='join'||input.dataset.key==='exit')&&input.value&&!hrv1ValidDate(input.value)){toast('⚠️ 날짜를 다시 확인해주세요. (1990~2100년, 예: 2026-03-09)');input.value=employee[input.dataset.key]||'';return;}

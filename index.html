@@ -22704,10 +22704,10 @@ async function renderMaterialMasterV2(main){
   const supplierForm=selected?`<div class="supplier-master-grid"><div class="maint-field"><label>고정코드</label><input id="msCode" value="${maintEsc(selected.code)}" disabled></div><div class="maint-field"><label>매입처명 *</label><input id="msName" value="${maintEsc(selected.name)}"></div><div class="maint-field"><label>사업자등록번호</label><input id="msBizNo" value="${maintEsc(selected.bizNo)}"></div><div class="maint-field"><label>대표자</label><input id="msCeo" value="${maintEsc(selected.ceoName)}"></div><div class="maint-field full"><label>주소</label><input id="msAddress" value="${maintEsc(selected.address)}"></div><div class="maint-field"><label>업태</label><input id="msBizType" value="${maintEsc(selected.bizType)}"></div><div class="maint-field"><label>종목</label><input id="msBizItem" value="${maintEsc(selected.bizItem)}"></div><div class="maint-field"><label>연락처</label><input id="msPhone" value="${maintEsc(selected.phone)}"></div><div class="maint-field"><label>담당자</label><input id="msContact" value="${maintEsc(selected.contact)}"></div><label class="master-check"><input type="checkbox" id="msActive" ${selected.active!==false?'checked':''}> 사용 중</label></div>`:'<div class="empty">등록된 매입처가 없습니다. 매입처 추가를 눌러주세요.</div>';
   const unitOptions=value=>[...PROCESS_UNITS,'롤'].map(u=>`<option value="${u}" ${normalizeProcessUnit(value)===u?'selected':''}>${u}</option>`).join('');
   const materialRows=cfg.materials.map(m=>isPineProcess
-    ?`<tr><td>${maintEsc(m.code)}</td><td><input data-mcat="${m.code}" value="${maintEsc(m.category)}"></td><td class="name"><input data-mname="${m.code}" value="${maintEsc(m.name)}" title="${maintEsc(m.name)}"></td><td><select data-munit="${m.code}">${unitOptions(m.unit||'kg')}</select></td><td><input data-mpackname="${m.code}" value="${maintEsc(m.purchasePackName||'')}" placeholder="포·박스·통"></td><td><input data-mpackqty="${m.code}" inputmode="decimal" value="${fmtNum(m.purchasePackQty)}"></td><td><select data-mpackunit="${m.code}">${unitOptions(m.purchasePackUnit||m.unit||'kg')}</select></td><td><input data-mprice="${m.code}" inputmode="decimal" value="${fmtNum(m.basePrice)}"></td><td><input data-mopen="${m.code}" inputmode="decimal" value="${fmtNum(m.openingQty)}" ${m.stockManaged===false?'disabled':''}></td><td><input type="checkbox" data-mstock="${m.code}" ${m.stockManaged!==false?'checked':''}></td><td><input type="checkbox" data-mactive="${m.code}" ${m.active!==false?'checked':''}></td></tr>`
+    ?`<tr><td>${maintEsc(m.code)}</td><td><input data-mcat="${m.code}" value="${maintEsc(m.category)}"></td><td class="name"><input data-mname="${m.code}" value="${maintEsc(m.name)}" title="${maintEsc(m.name)}"></td><td><select data-munit="${m.code}">${unitOptions(m.unit||'kg')}</select></td><td><input data-mpackname="${m.code}" value="${maintEsc(m.purchasePackName||'')}" placeholder="포·박스·통"></td><td><input data-mpackqty="${m.code}" inputmode="decimal" value="${fmtNum(m.purchasePackQty)}"></td><td><select data-mpackunit="${m.code}">${unitOptions(m.purchasePackUnit||m.unit||'kg')}</select></td><td><input data-mprice="${m.code}" inputmode="decimal" value="${fmtNum(m.basePrice)}"></td><td><input data-mopen="${m.code}" inputmode="decimal" value="${fmtNum(m.openingQty)}" ${m.stockManaged===false?'disabled':''}></td><td><input type="checkbox" data-mstock="${m.code}" ${m.stockManaged!==false?'checked':''}></td><td><input type="checkbox" data-mactive="${m.code}" ${m.active!==false?'checked':''}></td><td><button class="del" data-mdel="${m.code}">삭제</button></td></tr>`
     :`<tr><td>${maintEsc(m.code)}</td><td><input data-mcat="${m.code}" value="${maintEsc(m.category)}"></td><td class="name"><input data-mname="${m.code}" value="${maintEsc(m.name)}" title="${maintEsc(m.name)}"></td><td><input data-munit="${m.code}" value="${maintEsc(m.unit)}"></td><td><input data-mprice="${m.code}" inputmode="decimal" value="${fmtNum(m.basePrice)}"></td><td><input data-mopen="${m.code}" inputmode="decimal" value="${fmtNum(m.openingQty)}" ${m.stockManaged===false?'disabled':''}></td><td><input type="checkbox" data-mstock="${m.code}" ${m.stockManaged!==false?'checked':''}></td><td><input type="checkbox" data-mactive="${m.code}" ${m.active!==false?'checked':''}></td></tr>`).join('');
   const materialTitle=isPineProcess?'원재료·매입처 기초설정':'부자재·매입처 기초설정';
-  const materialHead=isPineProcess?'<tr><th>코드</th><th>구분</th><th>원재료·소모품명</th><th>재고·BOM 단위</th><th>입고 포장명</th><th>포장당 수량</th><th>포장 환산단위</th><th>기준단가</th><th>기초재고</th><th>재고반영</th><th>사용</th></tr>':'<tr><th>코드</th><th>구분</th><th>부자재·소모품명</th><th>단위</th><th>기준단가</th><th>기초재고</th><th>재고반영</th><th>사용</th></tr>';
+  const materialHead=isPineProcess?'<tr><th>코드</th><th>구분</th><th>원재료·소모품명</th><th>재고·BOM 단위</th><th>입고 포장명</th><th>포장당 수량</th><th>포장 환산단위</th><th>기준단가</th><th>기초재고</th><th>재고반영</th><th>사용</th><th>관리</th></tr>':'<tr><th>코드</th><th>구분</th><th>부자재·소모품명</th><th>단위</th><th>기준단가</th><th>기초재고</th><th>재고반영</th><th>사용</th></tr>';
   const materialHelp=isPineProcess?'원재료의 실제 재고·BOM 계산단위와 매입 포장단위를 함께 등록합니다. 예: 양파 / 재고단위 kg / 입고포장명 망 / 포장당 10 kg. 포장 롤은 재고단위를 롤로 등록합니다. 배합비와 사용량은 BOM 관리에서 설정합니다.':'소모품은 매입내역과 금액만 기록하며 재고 수불부·BOM·생산사용량 계산에서는 제외됩니다. 첨부하신 최신 단가를 반영했습니다.';
   main.innerHTML=`<style>.material-master-tabs{display:flex;gap:8px;overflow-x:auto;padding:4px 0 14px}.material-master-tabs button{flex:0 0 auto;padding:10px 16px;min-height:42px;border:1px solid #d8e1ee;border-radius:9px;background:#fff;color:#173866;font-weight:700}.material-master-tabs button.active{background:#173866;color:#fff}.supplier-master-grid{display:grid;grid-template-columns:repeat(4,minmax(180px,1fr));gap:14px}.supplier-master-grid .full{grid-column:span 4}.supplier-master-grid input{height:44px;font-size:15px}.master-check{display:flex;gap:8px;align-items:center;font-weight:700}.material-master-table{min-width:${isPineProcess?'1780':'1320'}px;table-layout:fixed}.material-master-table th:nth-child(1){width:100px}.material-master-table th:nth-child(2){width:130px}.material-master-table th:nth-child(3){width:${isPineProcess?'300':'430'}px}.material-master-table th:nth-child(4){width:130px}.material-master-table th:nth-child(5),.material-master-table th:nth-child(6){width:150px}.material-master-table th:nth-child(7),.material-master-table th:nth-child(8){width:${isPineProcess?'145':'90'}px}.material-master-table input:not([type=checkbox]),.material-master-table select{width:100%;height:42px;min-width:0;font-size:15px;padding:8px 10px}.material-master-table td.name{min-width:${isPineProcess?'300':'430'}px}.material-master-actions{display:flex;gap:8px;flex-wrap:wrap}@media(max-width:800px){.supplier-master-grid{grid-template-columns:1fr}.supplier-master-grid .full{grid-column:auto}}
 /* V85: approval cover is a separate report surface */
@@ -22772,6 +22772,23 @@ async function renderMaterialMasterV2(main){
   main.querySelectorAll('[data-msel]').forEach(b=>b.onclick=async()=>{collect();await saveConfig(cfg);cache=null;state.materialMasterSupplier=b.dataset.msel;render();});document.getElementById('matSupplierAdd').onclick=async()=>{const name=(prompt('추가할 매입처명을 입력해주세요')||'').trim();if(!name)return;collect();const next=Math.max(0,...cfg.materialSuppliers.map(x=>parseInt(String(x.code).split('-').pop())||0))+1,s={code:'SUP-'+String(next).padStart(3,'0'),name,bizNo:'',ceoName:'',address:'',bizType:'',bizItem:'',phone:'',contact:'',active:true};cfg.materialSuppliers.push(s);cfg.purchaseSuppliers=cfg.materialSuppliers.map(x=>({...x}));await saveConfig(cfg);cache=null;state.materialMasterSupplier=s.code;toast('매입처 기본틀을 추가했습니다');render();};
   const addMaterial=async stockManaged=>{const rawLabel=isPineProcess?'원재료':'부자재',name=(prompt(stockManaged?`추가할 ${rawLabel}명을 입력해주세요`:'추가할 소모품명을 입력해주세요')||'').trim();if(!name)return;if(cfg.materials.some(x=>x.name===name)){toast('이미 등록된 품목입니다');return;}collect();const next=Math.max(0,...cfg.materials.map(x=>parseInt(String(x.code).split('-').pop())||0))+1;cfg.materials.push({code:'MAT-'+String(next).padStart(3,'0'),category:stockManaged?'기타':'소모품',name,unit:isPineProcess?'kg':'EA',purchasePackName:'',purchasePackQty:0,purchasePackUnit:isPineProcess?'kg':'EA',basePrice:0,openingQty:0,stockManaged,active:true});await saveConfig(cfg);cache=null;toast((stockManaged?rawLabel:'소모품')+'를 추가했습니다');render();};document.getElementById('materialAdd').onclick=()=>addMaterial(true);document.getElementById('consumableAdd').onclick=()=>addMaterial(false);
   if(isPineProcess){
+    main.querySelectorAll('[data-mdel]').forEach(b=>b.onclick=async()=>{
+      const code=b.dataset.mdel,m=cfg.materials.find(x=>x.code===code);if(!m)return;
+      try{
+        const used=[],bom=cfg.pineBom||{};
+        if(Object.values(bom.products||{}).some(rows=>rows.some(r=>r.kind==='MAT'&&r.code===code))||Object.values(bom.mixes||{}).some(x=>x.rows.some(r=>r.code===code)))used.push('BOM');
+        if(((cfg.logisticsAllocationSettings||{}).costItems||[]).some(x=>x.purchaseMaterialCode===code))used.push('물류비 배부설정');
+        if((cfg.materialStockCheckpoints||[]).some(c=>c&&c.quantities&&c.quantities[code]!==undefined))used.push('재고 실사');
+        const [purchases,records]=await Promise.all([fetchMaterialPurchases('2000-01-01','2999-12-31',true),loadAllRecords()]);
+        if((purchases||[]).some(p=>p.materialCode===code))used.push('매입 내역');
+        if((records||[]).some(r=>r.materialUsageSnapshot&&r.materialUsageSnapshot.materials&&+r.materialUsageSnapshot.materials[code]))used.push('생산 사용량');
+        if(materialIssueRows(cfg).some(r=>r.materialCode===code))used.push('출고 내역');
+        if(used.length){alert(`${m.name}은(는) ${used.join(', ')}에서 쓰고 있어 삭제할 수 없습니다.\n쓰지 않으려면 사용 체크를 꺼 주세요.`);return;}
+        if(!confirm(`${m.name}을(를) 삭제할까요?`))return;
+        collect();cfg.materials=cfg.materials.filter(x=>x.code!==code);
+        await saveConfig(cfg);cache=null;toast(m.name+' 항목을 삭제했습니다');render();
+      }catch(e){toast('⚠️ 삭제 실패: '+(e.message||e));}
+    });
     document.getElementById('materialExcelDown').onclick=()=>{collect();const materialHeaders=['원재료코드','구분','원재료명','재고BOM단위','입고포장명','포장당수량','포장환산단위','기준단가','기초재고','재고반영','사용'],supplierHeaders=['매입처코드','매입처명','사업자등록번호','대표자','주소','업태','종목','연락처','담당자','사용'];exportExcel(activeCompanyUi().shortName+'_원재료_매입처_기초설정.xlsx',[
       {name:'원재료',rows:[materialHeaders,...cfg.materials.map(m=>[m.code,m.category,m.name,m.unit,m.purchasePackName||'',m.purchasePackQty||0,m.purchasePackUnit||m.unit,m.basePrice||0,m.openingQty||0,m.stockManaged!==false?'Y':'N',m.active!==false?'Y':'N'])]},
       {name:'매입처',rows:[supplierHeaders,...cfg.materialSuppliers.map(s=>[s.code,s.name,s.bizNo||'',s.ceoName||'',s.address||'',s.bizType||'',s.bizItem||'',s.phone||'',s.contact||'',s.active!==false?'Y':'N'])]},
@@ -25810,9 +25827,9 @@ function logisticsPurchaseMasterDefsV185(){return{
 function ensureLogisticsAllocationDefaultsV185(cfg){
   const defaults=defaultLogisticsAllocationSettingsV185(),source=cfg.logisticsAllocationSettings&&typeof cfg.logisticsAllocationSettings==='object'?cfg.logisticsAllocationSettings:{};
   const incoming=Array.isArray(source.costItems)?source.costItems:[],byCode=new Map(incoming.map(x=>[String(x.code||''),x]));
-  cfg.logisticsAllocationSettings={version:1,costItems:defaults.costItems.map(d=>Object.assign({},d,byCode.get(d.code)||{})),channelMappings:Array.isArray(source.channelMappings)?source.channelMappings:[],updatedAt:source.updatedAt||'',updatedBy:source.updatedBy||''};
+  cfg.logisticsAllocationSettings={version:1,costItems:(isPineBom(cfg)?[]:defaults.costItems).map(d=>Object.assign({},d,byCode.get(d.code)||{})),channelMappings:Array.isArray(source.channelMappings)?source.channelMappings:[],updatedAt:source.updatedAt||'',updatedBy:source.updatedBy||''};
   incoming.filter(x=>x&&x.code&&!cfg.logisticsAllocationSettings.costItems.some(y=>y.code===x.code)).forEach(x=>cfg.logisticsAllocationSettings.costItems.push({...x}));
-  const defs=logisticsPurchaseMasterDefsV185();let changed=false;
+  const defs=isPineBom(cfg)?{suppliers:[],materials:[]}:logisticsPurchaseMasterDefsV185();let changed=false; // v193: 물류비 기본 항목은 블루파인용
   if(!Array.isArray(cfg.materialSuppliers))cfg.materialSuppliers=[];
   defs.suppliers.forEach(d=>{const existing=cfg.materialSuppliers.find(x=>x.code===d.code||String(x.name||'').replace(/\s/g,'')===d.name.replace(/\s/g,''));if(existing){if(!existing.code)existing.code=d.code;}else{cfg.materialSuppliers.push({...d});changed=true;}});
   if(!Array.isArray(cfg.materials))cfg.materials=[];
@@ -28505,6 +28522,7 @@ ensureLogisticsAllocationDefaultsV185=function(cfg){
     if(rename[item.code])item.name=rename[item.code];
   });
 
+  if(isPineBom(cfg))return settings; // v193: 파인냉동은 직접 등록한 물류비 항목만 사용
   if(!settings.costItems.some(x=>x.code==='PALLET_TRANSPORT')){
     settings.costItems.splice(
       Math.max(0,settings.costItems.findIndex(x=>x.code==='UNICORE_ED')),
@@ -29356,7 +29374,8 @@ async function renderLogisticsAllocationMappingV187(main){
 
 // 물류비 기초설정
 renderLogisticsAllocationSettingsV185=async function(main){
-  const cfg=await loadConfig(),settings=lg191Settings(cfg);
+  const cfg=await loadConfig(),settings=lg191Settings(cfg),pine=isPineBom(cfg);
+  const nextCostNo=Math.max(0,...settings.costItems.map(x=>parseInt((/^LG-COST-(\d+)$/.exec(x.code)||[])[1])||0))+1;
   const suppliers=(cfg.materialSuppliers||[]).filter(x=>x.active!==false);
   const materials=(cfg.materials||[]).filter(x=>x.active!==false&&x.category==='물류비'&&x.stockManaged===false);
 
@@ -29366,13 +29385,13 @@ renderLogisticsAllocationSettingsV185=async function(main){
       `<button class="btn" id="lg191SettingsSave">설정 저장</button>`)}
     ${lg191Tabs('settings')}
     <div class="logistics-allocation-note"><b>비용기준</b> ·
-      직접운송비와 재고이동비는 화인산업 원장에서 자동집계합니다.
-      송악냉동·AJ 파렛트비·파렛트 운반비·유니코어는 해당 월 매입 또는 수기입력분만 계산합니다.</div>
+      ${pine?'파인냉동에서 쓰는 물류비 항목만 아래에서 추가합니다. 해당 월 매입 또는 수기입력분만 계산합니다.':`직접운송비와 재고이동비는 화인산업 원장에서 자동집계합니다.
+      송악냉동·AJ 파렛트비·파렛트 운반비·유니코어는 해당 월 매입 또는 수기입력분만 계산합니다.`}</div>
     <div class="card"><div class="section-head"><h2><span class="dot"></span>비용항목·배부기준</h2>
       <span>${settings.costItems.length}개</span></div>
       <div class="table-scroll"><table class="rep-table lg191-settings-table">
         <thead><tr><th>코드</th><th>비용항목</th><th>금액원천</th><th>거래처</th><th>매입품목</th>
-          <th>대상</th><th>배부기준</th><th>미입력</th><th>사용</th></tr></thead>
+          <th>대상</th><th>배부기준</th><th>미입력</th><th>사용</th>${pine?'<th>관리</th>':''}</tr></thead>
         <tbody>${settings.costItems.map((item,index)=>`<tr data-lg191-setting="${index}">
           <td>${lg191Esc(item.code)}</td><td class="name"><input data-lg191-setting-name value="${lg191Esc(item.name)}"></td>
           <td><span class="lg191-badge ${LG191_AUTO_CODES.has(item.code)?'auto':'zero'}">${LG191_AUTO_CODES.has(item.code)?'화인산업 원장':'매입/수기'}</span></td>
@@ -29393,21 +29412,21 @@ renderLogisticsAllocationSettingsV185=async function(main){
             <option value="UNICORE_SHIPMENT_PLT" ${item.basis==='UNICORE_SHIPMENT_PLT'?'selected':''}>유니코어 전체 PLT</option>
           </select></td>
           <td>${LG191_AUTO_CODES.has(item.code)?'-':'0원·계산제외'}</td>
-          <td><input type="checkbox" data-lg191-setting-active ${item.active!==false?'checked':''}></td></tr>`).join('')}</tbody>
+          <td><input type="checkbox" data-lg191-setting-active ${item.active!==false?'checked':''}></td>${pine?'<td><button class="del" data-lg191-del>삭제</button></td>':''}</tr>`).join('')||'<tr><td colspan="10">등록된 비용항목이 없습니다. 필요할 때 아래에서 추가해주세요.</td></tr>'}</tbody>
       </table></div></div>
     <div class="card"><div class="section-head"><h2><span class="dot"></span>신규 비용항목 추가</h2>
       <span>코드 수정 없이 추가</span></div>
       <div class="logistics-allocation-form">
-        <label>비용코드<input id="lg191NewCode" value="LG-COST-${String(settings.costItems.length+1).padStart(3,'0')}"></label>
+        <label>비용코드<input id="lg191NewCode" value="LG-COST-${String(pine?nextCostNo:settings.costItems.length+1).padStart(3,'0')}"></label>
         <label>비용항목명<input id="lg191NewName" placeholder="신규 물류비용"></label>
         <label>거래처<select id="lg191NewProvider"><option value="">미지정</option>
           ${suppliers.map(s=>`<option value="${lg191Esc(s.code)}">${lg191Esc(s.name)}</option>`).join('')}</select></label>
-        <label>매입품목 코드<input id="lg191NewMaterialCode" placeholder="예: LOG-009"></label>
+        <label>매입품목 코드<input id="lg191NewMaterialCode" placeholder="예: ${pine?'LOG-001':'LOG-009'}"></label>
         <label class="full">매입품목명<input id="lg191NewMaterialName" placeholder="매입입력 화면 표시명"></label>
         <label>대상범위<select id="lg191NewScope"><option value="ALL">전체 판매출고</option>
           <option value="GROUP">출고그룹</option><option value="UNICORE_ALL">유니코어 전체</option>
           <option value="CENTER">센터</option></select></label>
-        <label>대상값<input id="lg191NewScopeValue" placeholder="예: ED / CU-ASAN"></label>
+        <label>대상값<input id="lg191NewScopeValue" placeholder="${pine?'그룹 또는 센터 코드':'예: ED / CU-ASAN'}"></label>
         <label>배부기준<select id="lg191NewBasis"><option value="ALL_SHIPMENT_PLT">전체 판매출고 PLT</option>
           <option value="GROUP_SHIPMENT_PLT">그룹 출고 PLT</option>
           <option value="UNICORE_SHIPMENT_PLT">유니코어 전체 PLT</option>
@@ -29437,6 +29456,18 @@ renderLogisticsAllocationSettingsV185=async function(main){
       item.active=row.querySelector('[data-lg191-setting-active]').checked;
     });
   };
+
+  if(pine){
+    main.querySelectorAll('option[value="UNICORE_ALL"],option[value="UNICORE_SHIPMENT_PLT"]').forEach(o=>{if(!o.selected)o.remove();});
+    main.querySelectorAll('[data-lg191-del]').forEach(b=>b.onclick=async()=>{
+      const item=settings.costItems[+b.closest('tr').dataset.lg191Setting];
+      if(!confirm(`${item.name} 비용항목을 삭제할까요?`))return;
+      collect();settings.costItems=settings.costItems.filter(x=>x!==item);
+      cfg.logisticsAllocationSettings=settings;
+      try{await saveConfig(cfg);cache=null;toast('비용항목을 삭제했습니다.');render();}
+      catch(e){toast('⚠️ 삭제 실패: '+(e.message||e));}
+    });
+  }
 
   document.getElementById('lg191SettingsSave').onclick=async()=>{
     collect();settings.updatedAt=new Date().toISOString();

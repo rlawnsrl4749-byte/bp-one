@@ -86,3 +86,4 @@ dd{font-weight:500;white-space:pre-line;min-width:0}
 }
 .wk{text-align:center;max-width:460px;width:100%}
 .bp{color:var(--navy);font-size:15px;text-decoration:none;padding:10px 0}
+.line{display:flex;flex-direction:column;gap:8px}.line .row>span{flex:none;width:32px}.line select{flex:1;min-width:0}.line>button{align-self:flex-start}

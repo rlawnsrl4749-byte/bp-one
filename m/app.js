@@ -4,7 +4,7 @@
   const CO = { ALL: '양사 공통', BLUEPINE: '블루파인', PINEFROZEN: '파인냉동' };
   const TABS = [['home', '홈'], ['doc', '결재'], ['week', '일정'], ['notice', '공지'], ['write', '작성']];
   const root = document.getElementById('app');
-  const S = { tab: 'home', box: 'todo', data: null, doc: null, week: null, org: 'ALL', open: null, kind: '휴가', form: {}, msg: '', reject: false, reason: '', busy: false, files: [], set: null, setCo: 'BLUEPINE' };
+  const S = { tab: 'home', box: 'todo', data: null, doc: null, week: null, org: 'ALL', open: null, kind: '휴가', form: {}, msg: '', reject: false, reason: '', busy: false, files: [], line: [''], ppl: {}, set: null, setCo: 'BLUEPINE' };
   // BP관리시스템과 같은 로그인 정보를 함께 씀 (한쪽에서 로그인하면 다른 쪽도 로그인됨)
   let storeOk = true; // 저장이 막힌 휴대폰에서는 이번 접속만 유지
   function saved() { try { const v = JSON.parse(localStorage.getItem(STORE)); return v && v.access_token && v.refresh_token ? v : null; } catch (e) { return null; } }
@@ -67,13 +67,22 @@
     S.tab = tab; S.reject = false; S.reason = '';
     if (tab === 'home') S.week = null;
     if (tab === 'set') { S.set = await rpc('appr_settings'); return; }
-    if (tab === 'write') { S.form = {}; S.files = []; }
+    if (tab === 'write') { S.form = {}; S.files = []; S.ppl = await rpc('appr_people') || {}; if (['회의', '공지'].includes(S.kind) && !S.data.me.post.length) S.kind = '휴가'; prefill(S.data.me.companies[0]); }
     if (tab === 'doc') S.doc = null;
     await load();
     // PC에서는 첫 문서를 바로 보여 줌
     if (tab === 'doc' && matchMedia('(min-width:900px)').matches && S.data[S.box][0]) S.doc = await rpc('appr_doc', { p_id: S.data[S.box][0].id });
   }
 
+  // 최근에 쓴 결재선을 미리 채움. 그 사이 빠진 사람은 제외
+  function prefill(co) {
+    const c = S.ppl[co] || { people: [], line: [] }, L = c.line.filter((id) => c.people.some((p) => p.id === id));
+    S.form.co = co; S.line = L.length ? L : [''];
+  }
+  const lineBox = () => {
+    const P = (S.ppl[S.form.co] || { people: [] }).people;
+    return '<div class="line"><strong>결재선</strong>' + S.line.map((id, i) => '<div class="row"><span>' + (i + 1) + '차</span><select class="s" data-line="' + i + '" aria-label="' + (i + 1) + '차 결재자"><option value="">결재자 고르기</option>' + P.filter((p) => p.id === id || !S.line.includes(p.id)).map((p) => '<option value="' + h(p.id) + '"' + (p.id === id ? ' selected' : '') + '>' + h(p.name + ' ' + (p.position || '') + ' (' + (p.dept || '-') + ')') + '</option>').join('') + '</select>' + (S.line.length > 1 ? '<button type="button" data-act="lineDrop" data-v="' + i + '">빼기</button>' : '') + '</div>').join('') + (S.line.length < 4 ? '<button type="button" data-act="lineAdd">결재자 추가</button>' : '') + '<p class="sub">위에서부터 차례로 결재함</p></div>';
+  };
   const seg = (name, items, cur, cls) => '<div class="seg ' + (cls || '') + '">' + items.map(([v, t]) => '<button type="button" data-act="' + name + '" data-v="' + h(v) + '" aria-pressed="' + (v === cur) + '">' + h(t) + '</button>').join('') + '</div>';
   const field = (id, label, type, extra) => '<label class="f">' + label + '<input type="' + type + '" data-f="' + id + '" value="' + h(S.form[id]) + '" ' + (extra || '') + '></label>';
   const head = (d) => '<span class="sub">' + h(d.kind) + ', ' + h(CO[d.company]) + '</span>';
@@ -124,12 +133,12 @@
         '공지': () => field('title', '제목', 'text', 'maxlength="100"') + '<label class="f">내용<textarea rows="7" maxlength="5000" data-f="body">' + h(S.form.body) + '</textarea></label>'
       }[S.kind]();
       return '<h1>작성</h1><div class="form">' + seg('kind', kinds, S.kind) + (orgs.length > 1 ? '<div><strong>' + (post ? '알릴 대상' : '소속 회사') + '</strong>' + seg('co', orgs.map((c) => [c, CO[c]]), S.form.co) + '</div>' : '') + F +
-        (post ? '' : '<div><label class="f">첨부(선택, 5개까지)<input type="file" id="files" multiple accept="image/jpeg,image/png,.pdf,.xlsx,.xls,.docx,.hwp,.hwpx"></label>' + S.files.map((x, i) => '<div class="row"><span>' + h(x.name) + ' <span class="sub">' + size(x.size) + '</span></span><button type="button" data-act="drop" data-v="' + i + '">빼기</button></div>').join('') + '<p class="sub">사진 · PDF · 엑셀 · 워드 · 한글, 1개 10MB까지</p></div>') + '<button class="main" data-act="submit">' + (post ? '등록' : '결재 올리기') + '</button></div>';
+        (post ? '' : lineBox()) + (post ? '' : '<div><label class="f">첨부(선택, 5개까지)<input type="file" id="files" multiple accept="image/jpeg,image/png,.pdf,.xlsx,.xls,.docx,.hwp,.hwpx"></label>' + S.files.map((x, i) => '<div class="row"><span>' + h(x.name) + ' <span class="sub">' + size(x.size) + '</span></span><button type="button" data-act="drop" data-v="' + i + '">빼기</button></div>').join('') + '<p class="sub">사진 · PDF · 엑셀 · 워드 · 한글, 1개 10MB까지</p></div>') + '<button class="main" data-act="submit">' + (post ? '등록' : '결재 올리기') + '</button></div>';
     },
     set() {
       const T = S.set, A = T.approvers[S.setCo] || [], P = T.posters[S.setCo] || [], can = T.people.filter((p) => p.companies.includes(S.setCo));
       const nm = (p) => h(p.name + ' ' + (p.position || '') + ' (' + (p.dept || '-') + ')');
-      return '<h1>설정</h1><div class="form">' + seg('setCo', [['BLUEPINE', '블루파인'], ['PINEFROZEN', '파인냉동']], S.setCo) + [0, 1, 2].map((i) => '<label class="f">' + (i + 1) + '차 결재자' + (i ? '(선택)' : '') + '<select class="ap"><option value="">없음</option>' + can.map((p) => '<option value="' + h(p.id) + '"' + (A[i] === p.id ? ' selected' : '') + '>' + nm(p) + '</option>').join('') + '</select></label>').join('') +
+      return '<h1>설정</h1><div class="form">' + seg('setCo', [['BLUEPINE', '블루파인'], ['PINEFROZEN', '파인냉동']], S.setCo) + '<p class="sub">결재선은 문서를 쓸 때 고름. 여기서 정한 사람은 처음 쓸 때 미리 채워짐</p>' + [0, 1, 2].map((i) => '<label class="f">' + (i + 1) + '차 기본 결재자(선택)' + '<select class="ap"><option value="">없음</option>' + can.map((p) => '<option value="' + h(p.id) + '"' + (A[i] === p.id ? ' selected' : '') + '>' + nm(p) + '</option>').join('') + '</select></label>').join('') +
         '<div><strong>회의 · 공지 등록할 사람</strong>' + can.map((p) => '<label class="chk"><input type="checkbox" class="po" value="' + h(p.id) + '"' + (P.includes(p.id) ? ' checked' : '') + '>' + nm(p) + '</label>').join('') + '<p class="sub">양사 공통 글은 두 회사 모두에 지정된 사람만 올릴 수 있음</p></div><p>서버 파일 사용량: <strong>' + size(T.used) + '</strong> / 1GB</p><button class="main" data-act="saveSet">저장</button></div>';
     }
   };
@@ -176,6 +185,7 @@
       const k = S.kind, d = f.day; S.form = {}; S.org = 'ALL'; S.tab = k === '회의' ? 'week' : 'notice'; if (k === '회의') S.week = monday(d);
       await load(); S.msg = k + ' 등록됨'; return;
     }
+    const line = S.line.filter(Boolean); if (!line.length) throw new Error('결재자를 골라 주세요.');
     const files = [];
     for (const x of S.files) {
       // 실패 뒤 다시 눌러도 이미 올린 파일은 또 올리지 않음
@@ -183,7 +193,7 @@
       files.push({ name: x.name, path: x.path });
     }
     const body = Object.assign({}, f); if (S.kind === '휴가') body.type = f.type || '연차'; else if (S.kind === '지출결의') body.amount = String(f.amount || '').replace(/[,\s원]/g, '');
-    const r = await rpc('appr_submit', { p_company: f.co, p_kind: S.kind, p_body: body, p_files: files });
+    const r = await rpc('appr_submit', { p_company: f.co, p_kind: S.kind, p_body: body, p_files: files, p_approvers: line });
     S.form = {}; S.files = []; S.tab = 'doc'; S.box = 'mine'; await load(); S.doc = await rpc('appr_doc', { p_id: r.id }); S.msg = '결재를 올림';
   }
   async function decide(ok) {
@@ -214,8 +224,10 @@
     notice: (v) => run(async () => { const n = S.data.notices.find((x) => x.id === +v), was = S.tab === 'notice' && S.open === n.id; if (S.tab !== 'notice') S.org = 'ALL'; S.tab = 'notice'; S.open = was ? null : n.id; if (!n.read) { await rpc('appr_mark', { p_kind: '공지', p_id: n.id }); n.read = true; } }),
     removeM: (v) => { if (confirm('이 일정을 내릴지?')) run(async () => { await rpc('appr_remove', { p_kind: '회의', p_id: +v }); await load(); S.msg = '일정을 내림'; }); },
     removeN: (v) => { if (confirm('이 공지를 내릴지?')) run(async () => { await rpc('appr_remove', { p_kind: '공지', p_id: +v }); await load(); S.msg = '공지를 내림'; }); },
-    kind: (v) => { S.kind = v; S.form = {}; S.msg = ''; draw(); },
-    co: (v, b) => { S.form.co = v; b.parentNode.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', x === b)); },
+    kind: (v) => { const co = S.form.co; S.kind = v; S.form = {}; S.msg = ''; if (!['회의', '공지'].includes(v)) { S.form.co = S.data.me.companies.includes(co) ? co : S.data.me.companies[0]; if (S.form.co !== co) prefill(S.form.co); } draw(); },
+    co: (v) => { if (['회의', '공지'].includes(S.kind)) S.form.co = v; else prefill(v); draw(); },
+    lineAdd: () => { S.line.push(''); draw(); },
+    lineDrop: (v) => { S.line.splice(+v, 1); draw(); },
     submit: () => run(submit),
     drop: (v) => { S.files.splice(+v, 1); draw(); },
     setCo: (v) => { S.setCo = v; S.msg = ''; draw(); },
@@ -225,6 +237,7 @@
   root.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && !S.busy) A[b.dataset.act](b.dataset.v, b); });
   root.addEventListener('input', (e) => { const t = e.target; if (t.dataset.f) S.form[t.dataset.f] = t.value; if (t.id === 'reason') S.reason = t.value; });
   root.addEventListener('change', (e) => {
+    if (e.target.dataset.line) { S.line[+e.target.dataset.line] = e.target.value; draw(); return; }
     if (e.target.id !== 'files') return;
     const L = [...e.target.files];
     run(async () => { if (S.files.length + L.length > 5) throw new Error('첨부는 5개까지 넣을 수 있습니다.'); for (const x of L) S.files.push(await pack(x)); });

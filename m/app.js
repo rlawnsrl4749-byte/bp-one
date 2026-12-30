@@ -1,12 +1,14 @@
 'use strict';
 (function () {
-  const URL_ = 'https://tewdeotayinwvucyuddu.supabase.co', KEY = 'sb_publishable_wKczBIpkagtSWGwHqlqQJg_9td1tPfm', STORE = 'bp_appr_session';
+  const URL_ = 'https://tewdeotayinwvucyuddu.supabase.co', KEY = 'sb_publishable_wKczBIpkagtSWGwHqlqQJg_9td1tPfm', STORE = 'sb-tewdeotayinwvucyuddu-auth-token';
   const CO = { ALL: '양사 공통', BLUEPINE: '블루파인', PINEFROZEN: '파인냉동' };
   const TABS = [['home', '홈'], ['doc', '결재'], ['week', '일정'], ['notice', '공지'], ['write', '작성']];
   const root = document.getElementById('app');
   const S = { tab: 'home', box: 'todo', data: null, doc: null, week: null, org: 'ALL', open: null, kind: '휴가', form: {}, msg: '', reject: false, reason: '', busy: false, set: null, setCo: 'BLUEPINE' };
-  let session = null;
-  try { session = JSON.parse(localStorage.getItem(STORE)); } catch (e) { session = null; }
+  // BP관리시스템과 같은 로그인 정보를 함께 씀 (한쪽에서 로그인하면 다른 쪽도 로그인됨)
+  let storeOk = true; // 저장이 막힌 휴대폰에서는 이번 접속만 유지
+  function saved() { try { const v = JSON.parse(localStorage.getItem(STORE)); return v && v.access_token && v.refresh_token ? v : null; } catch (e) { return null; } }
+  let session = saved();
 
   // 화면에 넣는 글자는 모두 여기를 거침
   const h = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -21,22 +23,24 @@
   // 목요일이 속한 달을 기준으로 주차 계산
   const weekName = (m) => { const t = day(plus(m, 3)); return (t.getUTCMonth() + 1) + '월 ' + Math.ceil(t.getUTCDate() / 7) + '주차'; };
 
-  function keep(s) { session = s; try { s ? localStorage.setItem(STORE, JSON.stringify(s)) : localStorage.removeItem(STORE); } catch (e) { /* 저장이 막혀도 이번 접속은 유지 */ } }
+  function keep(s) { session = s; try { s ? localStorage.setItem(STORE, JSON.stringify(s)) : localStorage.removeItem(STORE); } catch (e) { storeOk = false; } }
   async function auth(type, body) {
     const r = await fetch(URL_ + '/auth/v1/token?grant_type=' + type, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { const e = new Error(r.status === 429 ? '잠시 뒤 다시 시도해 주세요.' : r.status < 500 ? '아이디 또는 비밀번호가 맞지 않습니다.' : '서버에 연결하지 못했습니다.'); e.status = r.status; throw e; }
-    keep({ a: j.access_token, r: j.refresh_token, x: Date.now() + j.expires_in * 1000 });
+    keep(Object.assign({}, j, { expires_at: j.expires_at || Math.floor(Date.now() / 1000) + j.expires_in }));
   }
   let renewing = null;
   function renew() {
-    if (!renewing) renewing = auth('refresh_token', { refresh_token: session.r }).catch((e) => { if (e.status && e.status < 500 && e.status !== 429) { keep(null); throw new Error('다시 로그인해 주세요.'); } throw e; }).finally(() => { renewing = null; });
+    if (!renewing) renewing = auth('refresh_token', { refresh_token: session.refresh_token }).catch((e) => { if (e.status && e.status < 500 && e.status !== 429) { keep(null); throw new Error('다시 로그인해 주세요.'); } throw e; }).finally(() => { renewing = null; });
     return renewing;
   }
   async function rpc(name, args, again) {
+    // 다른 창에서 로그아웃하거나 로그인을 연장했으면 그 정보를 따름
+    session = saved() || (storeOk ? null : session);
     if (!session) throw new Error('다시 로그인해 주세요.');
-    if (session.x - Date.now() < 60000) await renew();
-    const r = await fetch(URL_ + '/rest/v1/rpc/' + name, { method: 'POST', headers: { apikey: KEY, Authorization: 'Bearer ' + session.a, 'Content-Type': 'application/json' }, body: JSON.stringify(args || {}) });
+    if (session.expires_at * 1000 - Date.now() < 60000) await renew();
+    const r = await fetch(URL_ + '/rest/v1/rpc/' + name, { method: 'POST', headers: { apikey: KEY, Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify(args || {}) });
     if (r.status === 401 && !again) { await renew(); return rpc(name, args, true); }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.code === 'P0001' || j.code === '28000' ? j.message : '처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
@@ -132,7 +136,7 @@
     }
     if (!S.data) { root.innerHTML = '<div class="login"><p class="msg" role="alert">' + h(S.msg || '불러오지 못했습니다.') + '</p><button class="main" data-act="tab" data-v="home">다시 시도</button><button data-act="logout">로그아웃</button></div>'; return; }
     const n = S.data.todo.length;
-    root.innerHTML = '<div class="shell"><header><strong>결재 · 공지</strong><nav aria-label="주 메뉴">' + TABS.map(([v, t]) => '<button data-act="tab" data-v="' + v + '"' + (S.tab === v ? ' aria-current="page"' : '') + '>' + t + (v === 'doc' && n ? ' ' + n : '') + '</button>').join('') + '</nav><span class="who">' + (S.data.me.admin ? '<button class="link" data-act="tab" data-v="set">설정</button>' : '') + '<button class="link" data-act="logout">로그아웃</button></span></header>' +
+    root.innerHTML = '<div class="shell"><header><strong>결재 · 공지</strong><nav aria-label="주 메뉴">' + TABS.map(([v, t]) => '<button data-act="tab" data-v="' + v + '"' + (S.tab === v ? ' aria-current="page"' : '') + '>' + t + (v === 'doc' && n ? ' ' + n : '') + '</button>').join('') + '</nav><span class="who">' + (S.data.me.admin ? '<button class="link" data-act="tab" data-v="set">설정</button>' : '') + '<a class="bp" href="/">BP관리시스템</a><button class="link" data-act="logout">로그아웃</button></span></header>' +
       '<p class="test">시험판. ' + h(S.data.me.name) + '님으로 접속 중</p><main>' + (S.msg ? '<p class="msg" role="status">' + h(S.msg) + '</p>' : '') + V[S.tab]() + '</main></div>';
   }
 
@@ -199,7 +203,7 @@
     submit: () => run(submit),
     setCo: (v) => { S.setCo = v; S.msg = ''; draw(); },
     saveSet: () => { const a = [...root.querySelectorAll('.ap')].map((x) => x.value).filter(Boolean), p = [...root.querySelectorAll('.po:checked')].map((x) => x.value); run(async () => { S.set = await rpc('appr_settings', { p_company: S.setCo, p_approvers: a, p_posters: p }); S.msg = CO[S.setCo] + ' 설정을 저장함'; }); },
-    logout: () => { const t = session && session.a; keep(null); S.tab = 'home'; S.msg = ''; S.form = {}; S.week = null; draw(); if (t) fetch(URL_ + '/auth/v1/logout?scope=local', { method: 'POST', headers: { apikey: KEY, Authorization: 'Bearer ' + t } }).catch(() => {}); }
+    logout: () => { const t = session && session.access_token; keep(null); S.tab = 'home'; S.msg = ''; S.form = {}; S.week = null; draw(); if (t) fetch(URL_ + '/auth/v1/logout?scope=local', { method: 'POST', headers: { apikey: KEY, Authorization: 'Bearer ' + t } }).catch(() => {}); }
   };
   root.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && !S.busy) A[b.dataset.act](b.dataset.v, b); });
   root.addEventListener('input', (e) => { const t = e.target; if (t.dataset.f) S.form[t.dataset.f] = t.value; if (t.id === 'reason') S.reason = t.value; });

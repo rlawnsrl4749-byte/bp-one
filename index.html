@@ -7209,8 +7209,8 @@ function navV78Definitions(materialItemLabel){
   const material=materialItemLabel==='원·부재료'?'원·부재료':'부자재';
   return [
     {id:'home',label:'홈',icon:'home',items:[['주간현황','주간 운영현황']]},
-    {id:'board',label:'공지·결재',icon:'board',items:[
-      ['공지사항','공지사항'],['문서작성','문서 작성'],['결재대기함','결재 대기함'],['내문서함','내 문서함'],['시스템수정요청','시스템 수정 요청']
+    {id:'board',label:'결재·공지',icon:'board',items:[
+      ['@/m','결재 · 공지 열기'],['시스템수정요청','시스템 수정 요청']
     ]},
     {id:'monthly',label:'생산·출고 현황',icon:'monthly',items:[
       ['월간수불부','생산·외주·출고 일별현황'],['월간분석','생산·출고 월간분석'],['생산비교','년간 생산비교']
@@ -7257,7 +7257,7 @@ function navV78StorageKey(){return `bp_nav_v78_${activeCompanyCode||'COMPANY'}_$
 function buildNavigationV78(sidebar,materialItemLabel){
   if(!sidebar)return;
   const permitted=new Set([...sidebar.querySelectorAll('button[data-v]')].map(button=>button.dataset.v));
-  const groups=navV78Definitions(materialItemLabel).map(group=>({...group,items:group.items.filter(item=>permitted.has(item[0]))})).filter(group=>group.items.length);
+  const groups=navV78Definitions(materialItemLabel).map(group=>({...group,items:group.items.filter(item=>item[0].startsWith('@')||permitted.has(item[0]))})).filter(group=>group.items.length);
   if(!groups.length)return;
   sidebar.querySelectorAll('.grp,button[data-v]').forEach(node=>node.remove());
   const firstTools=sidebar.querySelector('#installBtn')||sidebar.querySelector('#refreshBtn');
@@ -7269,7 +7269,8 @@ function buildNavigationV78(sidebar,materialItemLabel){
   let stored='';try{stored=localStorage.getItem(navV78StorageKey())||'';}catch(e){}
   let selected=(activeGroup&&activeGroup.id)||(groups.some(group=>group.id===stored)?stored:groups[0].id);
   const saveSelected=id=>{selected=id;try{localStorage.setItem(navV78StorageKey(),id);}catch(e){}};
-  const makeRouteButton=item=>{const button=document.createElement('button');button.type='button';button.className='nav-v78-route'+(item[0]===state.view?' active':'');button.dataset.v=item[0];button.textContent=item[1];button.onclick=()=>{state.view=item[0];render();};return button;};
+  const makeRouteButton=item=>{const button=document.createElement('button');button.type='button';button.className='nav-v78-route'+(item[0]===state.view?' active':'');button.dataset.v=item[0];button.textContent=item[1];// '@주소' 항목은 별도 화면으로 이동
+    button.onclick=()=>{if(item[0].startsWith('@')){location.href=item[0].slice(1);return;}state.view=item[0];render();};return button;};
   const syncDesktop=()=>desktop.querySelectorAll('.nav-v78-group').forEach(group=>{const open=group.dataset.group===selected;group.dataset.open=open?'true':'false';group.querySelector('.nav-v78-toggle').setAttribute('aria-expanded',String(open));});
   groups.forEach(group=>{
     const wrapper=document.createElement('section');wrapper.className='nav-v78-group';wrapper.dataset.group=group.id;

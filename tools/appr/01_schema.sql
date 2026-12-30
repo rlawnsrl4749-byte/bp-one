@@ -5,13 +5,13 @@ revoke all on schema appr from public;
 create table appr.approver(company_code text not null, step int not null check(step between 1 and 4), profile_id uuid not null, primary key(company_code,step));
 create table appr.poster(company_code text not null, profile_id uuid not null, primary key(company_code,profile_id));
 create table appr.doc(
-  id bigint generated always as identity primary key, company_code text not null, kind text not null check(kind in ('휴가','지출결의')),
+  id bigint generated always as identity primary key, company_code text not null, kind text not null check(kind in ('휴가','지출결의','기안')),
   title text not null, body jsonb not null, drafter uuid not null, drafter_name text not null, drafter_dept text not null default '',
   status text not null default '진행중' check(status in ('진행중','승인','반려','취소')), cur_step int, created_at timestamptz not null default now(), done_at timestamptz);
 create table appr.step(
   doc_id bigint not null references appr.doc(id), step int not null, profile_id uuid not null, name text not null,
   state text not null default '대기' check(state in ('대기','승인','반려')), acted_at timestamptz, reason text, primary key(doc_id,step));
-create table appr.file(id uuid primary key default gen_random_uuid(), doc_id bigint not null references appr.doc(id), name text not null, mime text not null, size int not null, data bytea not null);
+create table appr.file(id uuid primary key default gen_random_uuid(), doc_id bigint not null references appr.doc(id), name text not null, path text not null unique, mime text not null, size bigint not null);
 create table appr.meeting(id bigint generated always as identity primary key, company_code text not null, day date not null, at time not null, title text not null, place text not null default '', created_by uuid not null, created_at timestamptz not null default now(), deleted_at timestamptz);
 create table appr.meeting_check(meeting_id bigint not null references appr.meeting(id), profile_id uuid not null, at timestamptz not null default now(), primary key(meeting_id,profile_id));
 create table appr.notice(id bigint generated always as identity primary key, company_code text not null, title text not null, body text not null, created_by uuid not null, author text not null, created_at timestamptz not null default now(), deleted_at timestamptz);
@@ -71,7 +71,7 @@ create function public.appr_load(p_monday date) returns jsonb language plpgsql s
 declare p public.profiles:=appr.me(); co text[]:=appr.companies(p);
 begin
   return jsonb_build_object(
-    'me',jsonb_build_object('name',p.name,'position',p.position,'companies',to_jsonb(co),'admin',p.role='super_admin',
+    'me',jsonb_build_object('uid',p.auth_user_id,'name',p.name,'position',p.position,'companies',to_jsonb(co),'admin',p.role='super_admin',
       'post',(select coalesce(jsonb_agg(c),'[]') from unnest(array['ALL','BLUEPINE','PINEFROZEN']) c where appr.can_post(p,c))),
     'today',(now() at time zone 'Asia/Seoul')::date,
     'todo',(select coalesce(jsonb_agg(appr.doc_row(d) order by d.id),'[]') from appr.doc d join appr.step s on s.doc_id=d.id and s.step=d.cur_step where d.status='진행중' and s.profile_id=p.id),
@@ -101,13 +101,19 @@ end $$;
 create function public.appr_file(p_id uuid) returns jsonb language plpgsql stable security definer set search_path='' as $$
 declare p public.profiles:=appr.me(); r jsonb;
 begin
-  select jsonb_build_object('name',f.name,'mime',f.mime,'data',encode(f.data,'base64')) into r from appr.file f join appr.doc d on d.id=f.doc_id
+  select jsonb_build_object('name',f.name,'mime',f.mime,'path',f.path) into r from appr.file f join appr.doc d on d.id=f.doc_id
     where f.id=p_id and (d.drafter=p.id or exists(select 1 from appr.step s where s.doc_id=d.id and s.profile_id=p.id));
   if r is null then raise exception '볼 수 없는 파일입니다.'; end if; return r;
 end $$;
+-- 파일 보관함 권한: 올릴 때는 본인 폴더만, 볼 때는 올린 사람과 결재자만
+create function public.appr_file_put(p_path text) returns boolean language sql stable security definer set search_path='' as $$
+  select split_part(p_path,'/',1)=auth.uid()::text and exists(select 1 from public.profiles p where p.auth_user_id=auth.uid() and p.status='approved') $$;
+create function public.appr_file_get(p_path text) returns boolean language sql stable security definer set search_path='' as $$
+  select exists(select 1 from public.profiles p where p.auth_user_id=auth.uid() and p.status='approved' and (split_part(p_path,'/',1)=auth.uid()::text
+    or exists(select 1 from appr.file f join appr.step s on s.doc_id=f.doc_id where f.path=p_path and s.profile_id=p.id))) $$;
 
 create function public.appr_submit(p_company text, p_kind text, p_body jsonb, p_files jsonb default '[]') returns jsonb language plpgsql security definer set search_path='' as $$
-declare p public.profiles:=appr.me(); d_id bigint; b jsonb; t text; f jsonb; raw bytea; d1 date; d2 date; amt numeric;
+declare p public.profiles:=appr.me(); d_id bigint; b jsonb; t text; f jsonb; d1 date; d2 date; amt numeric;
 begin
   if not p_company=any(appr.companies(p)) then raise exception '소속 회사를 확인해 주세요.'; end if;
   if p_kind='휴가' then
@@ -123,6 +129,8 @@ begin
     amt:=(p_body->>'amount')::numeric; if amt<=0 then raise exception '금액을 확인해 주세요.'; end if;
     t:=appr.need(p_body->>'title','내용',100);
     b:=jsonb_build_object('day',d1,'amount',amt,'title',t,'payee',left(btrim(coalesce(p_body->>'payee','')),100),'note',left(btrim(coalesce(p_body->>'note','')),1000));
+  elsif p_kind='기안' then
+    t:=appr.need(p_body->>'title','제목',100); b:=jsonb_build_object('title',t,'text',appr.need(p_body->>'text','내용',5000));
   else raise exception '문서 종류를 확인해 주세요.'; end if;
   if not exists(select 1 from appr.approver a where a.company_code=p_company) then raise exception '결재자가 아직 정해지지 않았습니다. 설정에서 먼저 정해 주세요.'; end if;
   if jsonb_array_length(coalesce(p_files,'[]'))>5 then raise exception '첨부는 5개까지 넣을 수 있습니다.'; end if;
@@ -132,15 +140,14 @@ begin
   if not found then raise exception '본인 외에 결재할 사람이 없습니다. 결재자 설정을 확인해 주세요.'; end if;
   update appr.doc set cur_step=1 where id=d_id;
   for f in select * from jsonb_array_elements(coalesce(p_files,'[]')) loop
-    raw:=decode(f->>'data','base64');
-    if length(raw)>5242880 then raise exception '첨부는 1개 5MB까지 넣을 수 있습니다.'; end if;
-    -- 파일 앞부분을 보고 실제 형식 확인
-    insert into appr.file(doc_id,name,mime,size,data) values(d_id,appr.need(f->>'name','파일 이름',200),
-      case when substring(raw,1,3)='\xffd8ff'::bytea then 'image/jpeg' when substring(raw,1,4)='\x89504e47'::bytea then 'image/png' when substring(raw,1,4)='\x25504446'::bytea then 'application/pdf' end,length(raw),raw);
+    -- 본인이 올린 파일만, 한 문서에만 연결
+    insert into appr.file(doc_id,name,path,mime,size) select d_id,appr.need(f->>'name','파일 이름',200),o.name,coalesce(o.metadata->>'mimetype',''),coalesce((o.metadata->>'size')::bigint,0)
+      from storage.objects o where o.bucket_id='appr-files' and o.name=f->>'path' and split_part(o.name,'/',1)=auth.uid()::text;
+    if not found then raise exception '첨부 파일이 저장되지 않았습니다. 다시 올려 주세요.'; end if;
   end loop;
   perform appr.write_log(p,'상신','doc:'||d_id,null);
   return jsonb_build_object('id',d_id);
-exception when not_null_violation then raise exception '첨부는 JPG, PNG, PDF만 넣을 수 있습니다.';
+exception when unique_violation then raise exception '이미 다른 문서에 쓴 첨부입니다. 다시 올려 주세요.';
 end $$;
 
 create function public.appr_decide(p_id bigint, p_ok boolean, p_reason text default null) returns jsonb language plpgsql security definer set search_path='' as $$
@@ -216,10 +223,16 @@ begin
     insert into appr.poster select p_company,q.id from public.profiles q where q.id=any(coalesce(p_posters,'{}')) and q.status='approved';
     perform appr.write_log(p,'설정',p_company,jsonb_build_object('approvers',p_approvers,'posters',p_posters));
   end if;
-  return jsonb_build_object('people',(select jsonb_agg(jsonb_build_object('id',q.id,'name',q.name,'position',q.position,'dept',q.dept,'companies',to_jsonb(appr.companies(q))) order by q.name) from public.profiles q where q.status='approved'),
+  return jsonb_build_object('used',(select coalesce(sum((o.metadata->>'size')::bigint),0) from storage.objects o),'people',(select jsonb_agg(jsonb_build_object('id',q.id,'name',q.name,'position',q.position,'dept',q.dept,'companies',to_jsonb(appr.companies(q))) order by q.name) from public.profiles q where q.status='approved'),
     'approvers',(select coalesce(jsonb_object_agg(x.c,x.a),'{}') from (select company_code c,jsonb_agg(profile_id order by step) a from appr.approver group by 1) x),
     'posters',(select coalesce(jsonb_object_agg(x.c,x.a),'{}') from (select company_code c,jsonb_agg(profile_id) a from appr.poster group by 1) x));
 end $$;
+
+-- 결재 첨부 전용 비공개 보관함. 수정 · 삭제 권한은 아무에게도 주지 않음
+insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types) values('appr-files','appr-files',false,10485760,
+  array['image/jpeg','image/png','application/pdf','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/x-hwp','application/hwp+zip']);
+create policy "appr files put" on storage.objects for insert to authenticated with check(bucket_id='appr-files' and public.appr_file_put(name));
+create policy "appr files get" on storage.objects for select to authenticated using(bucket_id='appr-files' and public.appr_file_get(name));
 
 -- 로그인 사용자만 실행 (비로그인 실행 차단)
 revoke all on all functions in schema appr from public;

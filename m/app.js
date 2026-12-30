@@ -32,6 +32,18 @@
     if (!r.ok) { const e = new Error(r.status === 429 ? '잠시 뒤 다시 시도해 주세요.' : r.status < 500 ? '아이디 또는 비밀번호가 맞지 않습니다.' : '서버에 연결하지 못했습니다.'); e.status = r.status; throw e; }
     keep(Object.assign({}, j, { expires_at: j.expires_at || Math.floor(Date.now() / 1000) + j.expires_in }));
   }
+  // BP관리시스템 로그인과 같은 순서로 아이디에 연결된 이메일을 찾음
+  const MAILS = { kmv2: 'kmv2@naver.com' };
+  async function login(id, pw) {
+    const key = id.toLowerCase(); let L = [id], err;
+    if (!id.includes('@')) {
+      let old = null; try { old = localStorage.getItem('bpone_auth_email_' + key); } catch (e) { /* 저장이 막힌 휴대폰 */ }
+      const safe = key.replace(/[^a-z0-9._-]/g, '');
+      L = [...new Set([old, MAILS[key], safe && safe + '@users.bpone.app'].filter(Boolean))];
+    }
+    for (const email of L) { try { await auth('password', { email, password: pw }); return; } catch (e) { if (e.status !== 400) throw e; err = e; } }
+    throw err || new Error('아이디를 확인해 주세요.');
+  }
   let renewing = null;
   function renew() {
     if (!renewing) renewing = auth('refresh_token', { refresh_token: session.refresh_token }).catch((e) => { if (e.status && e.status < 500 && e.status !== 429) { keep(null); throw new Error('다시 로그인해 주세요.'); } throw e; }).finally(() => { renewing = null; });
@@ -245,7 +257,7 @@
   root.addEventListener('submit', (e) => {
     e.preventDefault();
     const id = document.getElementById('uid').value.trim(), pw = document.getElementById('pw').value;
-    run(async () => { await auth('password', { email: id.includes('@') ? id : id.toLowerCase().replace(/[^a-z0-9._-]/g, '') + '@users.bpone.app', password: pw }); S.tab = 'home'; await load(); });
+    run(async () => { await login(id, pw); S.tab = 'home'; await load(); });
   });
   // 다른 기기에서 처리한 내용을 다시 불러옴. 작성 중일 때는 그대로 둠
   document.addEventListener('visibilitychange', () => { if (!document.hidden && session && S.data && !S.busy && !['write', 'set'].includes(S.tab) && !S.reject && !document.querySelector('.view')) run(async () => { await load(); if (S.doc) S.doc = await rpc('appr_doc', { p_id: S.doc.id }); }); });

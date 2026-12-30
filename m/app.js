@@ -2,9 +2,9 @@
 (function () {
   const URL_ = 'https://tewdeotayinwvucyuddu.supabase.co', KEY = 'sb_publishable_wKczBIpkagtSWGwHqlqQJg_9td1tPfm', STORE = 'sb-tewdeotayinwvucyuddu-auth-token';
   const CO = { ALL: '양사 공통', BLUEPINE: '블루파인', PINEFROZEN: '파인냉동' };
-  const TABS = [['home', '홈'], ['doc', '결재'], ['week', '일정'], ['notice', '공지'], ['write', '작성']];
+  const TABS = [['home', '홈'], ['notice', '공지'], ['doc', '결재'], ['week', '일정'], ['write', '작성']];
   const root = document.getElementById('app');
-  const S = { tab: 'home', box: 'todo', data: null, doc: null, week: null, org: 'ALL', open: null, kind: '휴가', form: {}, msg: '', reject: false, reason: '', busy: false, files: [], line: [''], ppl: {}, set: null, setCo: 'BLUEPINE' };
+  const S = { tab: 'home', box: 'todo', data: null, doc: null, week: null, org: 'ALL', open: null, kind: '휴가', form: {}, msg: '', reject: false, reason: '', busy: false, files: [], compose: false, view: 'month', month: null, mon: [], pick: null, line: [''], ppl: {}, set: null, setCo: 'BLUEPINE' };
   // BP관리시스템과 같은 로그인 정보를 함께 씀 (한쪽에서 로그인하면 다른 쪽도 로그인됨)
   let storeOk = true; // 저장이 막힌 휴대폰에서는 이번 접속만 유지
   function saved() { try { const v = JSON.parse(localStorage.getItem(STORE)); return v && v.access_token && v.refresh_token ? v : null; } catch (e) { return null; } }
@@ -73,13 +73,22 @@
   }
   async function load() {
     if (!S.week) S.week = monday(seoul(Date.now()).slice(0, 10));
+    if (S.tab === 'week' && S.view === 'month') {
+      if (!S.month) S.month = seoul(Date.now()).slice(0, 7);
+      // 그 달에 걸친 주를 모두 불러와 합침
+      const L = []; for (let w = monday(S.month + '-01'); w.slice(0, 7) <= S.month; w = plus(w, 7)) L.push(w);
+      const R = await Promise.all(L.map((w) => rpc('appr_load', { p_monday: w })));
+      S.data = R[0]; S.mon = [].concat(...R.map((r) => r.meetings)).filter((m) => m.day.slice(0, 7) === S.month);
+      return;
+    }
     S.data = await rpc('appr_load', { p_monday: S.week });
   }
   async function go(tab) {
-    S.tab = tab; S.reject = false; S.reason = '';
+    S.tab = tab; S.reject = false; S.reason = ''; S.compose = false;
     if (tab === 'home') S.week = null;
+    if (tab === 'week') { S.month = null; S.week = null; S.pick = null; }
     if (tab === 'set') { S.set = await rpc('appr_settings'); return; }
-    if (tab === 'write') { S.form = {}; S.files = []; S.ppl = await rpc('appr_people') || {}; if (['회의', '공지'].includes(S.kind) && !S.data.me.post.length) S.kind = '휴가'; prefill(S.data.me.companies[0]); }
+    if (tab === 'write') { S.form = {}; S.files = []; S.ppl = await rpc('appr_people') || {}; if (['회의', '공지'].includes(S.kind)) S.kind = '휴가'; prefill(S.data.me.companies[0]); }
     if (tab === 'doc') S.doc = null;
     await load();
     // PC에서는 첫 문서를 바로 보여 줌
@@ -99,6 +108,8 @@
   const field = (id, label, type, extra) => '<label class="f">' + label + '<input type="' + type + '" data-f="' + id + '" value="' + h(S.form[id]) + '" ' + (extra || '') + '></label>';
   const head = (d) => '<span class="sub">' + h(d.kind) + ', ' + h(CO[d.company]) + '</span>';
   const show = (x) => S.org === 'ALL' || x.company === 'ALL' || x.company === S.org;
+  const meetRow = (m) => '<div class="meet"><div class="row"><span><strong>' + h(m.at) + ' ' + h(m.title) + '</strong><br><span class="sub">' + h(CO[m.company]) + (m.place ? ', ' + h(m.place) : '') + '</span></span><button data-act="check" data-v="' + m.id + '" aria-pressed="' + m.checked + '" class="' + (m.checked ? 'on' : '') + '">' + (m.checked ? '확인함' : '확인') + '</button></div>' + (m.edit ? '<p class="sub">확인 ' + m.names.length + '명' + (m.names.length ? ': ' + h(m.names.join(', ')) : '') + '</p><button class="link" data-act="removeM" data-v="' + m.id + '">일정 내리기</button>' : '') + '</div>';
+  const addBtn = (kind, label) => S.data.me.post.length ? '<button class="main" data-act="compose" data-v="' + kind + '">' + label + '</button>' : '';
   const orgSeg = () => S.data.me.companies.length > 1 ? seg('org', [['ALL', '전체'], ['BLUEPINE', '블루파인'], ['PINEFROZEN', '파인냉동']], S.org, 'org') : '';
 
   const V = {
@@ -126,17 +137,32 @@
     },
     week() {
       const M = S.data.meetings.filter(show);
-      return '<h1>회의 일정</h1><div class="row wk"><button data-act="move" data-v="-7">지난주</button><span><strong class="navy">' + weekName(S.week) + '</strong><br><span class="sub">' + md(S.week) + ' ~ ' + md(plus(S.week, 4)) + '</span></span><button data-act="move" data-v="7">다음 주</button></div>' + orgSeg() + '<div class="week">' +
+      if (S.compose) return V.write();
+      const top = '<div class="row"><h1>회의 일정</h1>' + addBtn('회의', '일정 등록') + '</div><div class="bar">' + seg('view', [['month', '월별'], ['week', '주별']], S.view, 'org');
+      if (S.view === 'month') return top + V.month();
+      return top + '<div class="row wk"><button data-act="move" data-v="-7">지난주</button><span><strong class="navy">' + weekName(S.week) + '</strong><br><span class="sub">' + md(S.week) + ' ~ ' + md(plus(S.week, 4)) + '</span></span><button data-act="move" data-v="7">다음 주</button></div>' + orgSeg() + '</div><div class="week">' +
         [0, 1, 2, 3, 4, 5, 6].map((i) => { const x = plus(S.week, i), L = M.filter((m) => m.day === x); if (i > 4 && !L.length) return '';
-          return '<section class="day"><h2>' + md(x) + '</h2><div>' + (L.map((m) => '<div class="meet"><div class="row"><span><strong>' + h(m.at) + ' ' + h(m.title) + '</strong><br><span class="sub">' + h(CO[m.company]) + (m.place ? ', ' + h(m.place) : '') + '</span></span><button data-act="check" data-v="' + m.id + '" aria-pressed="' + m.checked + '" class="' + (m.checked ? 'on' : '') + '">' + (m.checked ? '확인함' : '확인') + '</button></div>' + (m.edit ? '<p class="sub">확인 ' + m.names.length + '명' + (m.names.length ? ': ' + h(m.names.join(', ')) : '') + '</p><button class="link" data-act="removeM" data-v="' + m.id + '">일정 내리기</button>' : '') + '</div>').join('') || '<span class="sub">회의 없음</span>') + '</div></section>'; }).join('') + '</div>';
+          return '<section class="day"><h2>' + md(x) + '</h2><div>' + (L.map(meetRow).join('') || '<span class="sub">회의 없음</span>') + '</div></section>'; }).join('') + '</div>';
+    },
+    month() {
+      const M = S.mon.filter(show), a = S.month + '-01', last = new Date(Date.UTC(+S.month.slice(0, 4), +S.month.slice(5), 0)).getUTCDate(), today = seoul(Date.now()).slice(0, 10);
+      const cells = '<i></i>'.repeat(day(a).getUTCDay()) + Array.from({ length: last }, (_, i) => {
+        const x = plus(a, i), L = M.filter((m) => m.day === x);
+        return '<button data-act="pick" data-v="' + x + '" aria-pressed="' + (S.pick === x) + '" aria-label="' + md(x) + ' 회의 ' + L.length + '건" class="' + (x === today ? 'today' : '') + '"><b>' + (i + 1) + '</b>' + (L.length ? '<span class="cnt">' + L.length + '건</span>' : '') + L.slice(0, 3).map((m) => '<span class="ttl">' + h(m.at) + ' ' + h(m.title) + '</span>').join('') + (L.length > 3 ? '<span class="ttl">외 ' + (L.length - 3) + '건</span>' : '') + '</button>';
+      }).join('');
+      const D = S.pick ? [S.pick] : [...new Set(M.map((m) => m.day))];
+      return '<div class="row wk"><button data-act="mmove" data-v="-1">지난달</button><strong class="navy">' + S.month.slice(0, 4) + '년 ' + +S.month.slice(5) + '월</strong><button data-act="mmove" data-v="1">다음 달</button></div>' + orgSeg() + '</div>' +
+        '<div class="cal"><div class="dow">' + [...'일월화수목금토'].map((c) => '<span>' + c + '</span>').join('') + '</div><div class="grid">' + cells + '</div></div><section><div class="row"><h2>' + (S.pick ? md(S.pick) + ' 회의' : '이달 회의 ' + M.length + '건') + '</h2>' + (S.pick ? '<button class="link" data-act="pick" data-v="' + S.pick + '">이달 전체 보기</button>' : '') + '</div>' +
+        (D.map((x) => { const L = M.filter((m) => m.day === x); return '<div class="mday"><h3>' + md(x) + '</h3><div>' + (L.map(meetRow).join('') || '<span class="sub">회의 없음</span>') + '</div></div>'; }).join('') || '<p class="empty">등록된 회의가 없음</p>') + '</section>';
     },
     notice() {
-      return '<h1>공지사항</h1>' + orgSeg() + '<div class="list">' + (S.data.notices.filter(show).map((n) => '<article><button class="plain doc" data-act="notice" data-v="' + n.id + '" aria-expanded="' + (S.open === n.id) + '"><span><strong>' + h(n.title) + '</strong><br><span class="sub">' + h(CO[n.company]) + ', ' + h(n.author) + ', ' + when(n.at) + '</span></span><strong class="navy">' + (n.read ? '읽음' : '새 글') + '</strong></button>' + (S.open === n.id ? '<p class="body">' + h(n.body) + '</p>' + (n.edit ? '<button class="link" data-act="removeN" data-v="' + n.id + '">공지 내리기</button>' : '') : '') + '</article>').join('') || '<p class="empty">등록된 공지가 없음</p>') + '</div>';
+      if (S.compose) return V.write();
+      return '<div class="row"><h1>공지사항</h1>' + addBtn('공지', '공지 작성') + '</div>' + orgSeg() + '<div class="list">' + (S.data.notices.filter(show).map((n) => '<article><button class="plain doc" data-act="notice" data-v="' + n.id + '" aria-expanded="' + (S.open === n.id) + '"><span><strong>' + h(n.title) + '</strong><br><span class="sub">' + h(CO[n.company]) + ', ' + h(n.author) + ', ' + when(n.at) + '</span></span><strong class="navy">' + (n.read ? '읽음' : '새 글') + '</strong></button>' + (S.open === n.id ? '<p class="body">' + h(n.body) + '</p>' + (n.edit ? '<button class="link" data-act="removeN" data-v="' + n.id + '">공지 내리기</button>' : '') : '') + '</article>').join('') || '<p class="empty">등록된 공지가 없음</p>') + '</div>';
     },
     write() {
       const me = S.data.me, post = S.kind === '회의' || S.kind === '공지', orgs = post ? me.post : me.companies;
       if (!orgs.includes(S.form.co)) S.form.co = orgs[0];
-      const kinds = [['휴가', '휴가'], ['지출결의', '지출'], ['기안', '기안']].concat(me.post.length ? [['회의', '회의'], ['공지', '공지']] : []);
+      const kinds = [['휴가', '휴가'], ['지출결의', '지출'], ['기안', '기안']];
       const F = {
         '휴가': () => '<label class="f">종류<select data-f="type">' + ['연차', '오전 반차', '오후 반차', '병가', '경조', '기타'].map((t) => '<option' + (S.form.type === t ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' + field('from', '시작일', 'date') + field('to', '종료일', 'date') + field('why', '사유', 'text', 'maxlength="500"'),
         '지출결의': () => field('day', '사용일', 'date') + field('amount', '금액(원)', 'text', 'inputmode="numeric" maxlength="16"') + field('title', '내용', 'text', 'maxlength="100"') + field('payee', '거래처(선택)', 'text', 'maxlength="100"') + field('note', '비고(선택)', 'text', 'maxlength="1000"'),
@@ -144,8 +170,8 @@
         '회의': () => field('title', '회의명', 'text', 'maxlength="100"') + field('day', '날짜', 'date') + field('at', '시간', 'time') + field('place', '장소(선택)', 'text', 'maxlength="100"'),
         '공지': () => field('title', '제목', 'text', 'maxlength="100"') + '<label class="f">내용<textarea rows="7" maxlength="5000" data-f="body">' + h(S.form.body) + '</textarea></label>'
       }[S.kind]();
-      return '<h1>작성</h1><div class="form">' + seg('kind', kinds, S.kind) + (orgs.length > 1 ? '<div><strong>' + (post ? '알릴 대상' : '소속 회사') + '</strong>' + seg('co', orgs.map((c) => [c, CO[c]]), S.form.co) + '</div>' : '') + F +
-        (post ? '' : lineBox()) + (post ? '' : '<div><label class="f">첨부(선택, 5개까지)<input type="file" id="files" multiple accept="image/jpeg,image/png,.pdf,.xlsx,.xls,.docx,.hwp,.hwpx"></label>' + S.files.map((x, i) => '<div class="row"><span>' + h(x.name) + ' <span class="sub">' + size(x.size) + '</span></span><button type="button" data-act="drop" data-v="' + i + '">빼기</button></div>').join('') + '<p class="sub">사진 · PDF · 엑셀 · 워드 · 한글, 1개 10MB까지</p></div>') + '<button class="main" data-act="submit">' + (post ? '등록' : '결재 올리기') + '</button></div>';
+      return '<h1>' + (S.kind === '회의' ? '일정 등록' : post ? '공지 작성' : '작성') + '</h1><div class="form">' + (post ? '' : seg('kind', kinds, S.kind)) + (orgs.length > 1 ? '<div><strong>' + (post ? '알릴 대상' : '소속 회사') + '</strong>' + seg('co', orgs.map((c) => [c, CO[c]]), S.form.co) + '</div>' : '') + F +
+        (post ? '' : lineBox()) + (post ? '' : '<div><label class="f">첨부(선택, 5개까지)<input type="file" id="files" multiple accept="image/jpeg,image/png,.pdf,.xlsx,.xls,.docx,.hwp,.hwpx"></label>' + S.files.map((x, i) => '<div class="row"><span>' + h(x.name) + ' <span class="sub">' + size(x.size) + '</span></span><button type="button" data-act="drop" data-v="' + i + '">빼기</button></div>').join('') + '<p class="sub">사진 · PDF · 엑셀 · 워드 · 한글, 1개 10MB까지</p></div>') + '<button class="main" data-act="submit">' + (post ? '등록' : '결재 올리기') + '</button>' + (post ? '<button data-act="tab" data-v="' + S.tab + '">취소</button>' : '') + '</div>';
     },
     set() {
       const T = S.set, A = T.approvers[S.setCo] || [], P = T.posters[S.setCo] || [], can = T.people.filter((p) => p.companies.includes(S.setCo));
@@ -194,7 +220,7 @@
     const f = S.form;
     if (S.kind === '회의' || S.kind === '공지') {
       await rpc('appr_post', { p_kind: S.kind, p_company: f.co, p_body: f });
-      const k = S.kind, d = f.day; S.form = {}; S.org = 'ALL'; S.tab = k === '회의' ? 'week' : 'notice'; if (k === '회의') S.week = monday(d);
+      const k = S.kind, d = f.day; S.form = {}; S.compose = false; S.org = 'ALL'; S.tab = k === '회의' ? 'week' : 'notice'; if (k === '회의') { S.week = monday(d); S.month = d.slice(0, 7); S.pick = null; }
       await load(); S.msg = k + ' 등록됨'; return;
     }
     const line = S.line.filter(Boolean); if (!line.length) throw new Error('결재자를 골라 주세요.');
@@ -232,12 +258,16 @@
     file: (v) => run(() => openFile(v)),
     move: (v) => run(async () => { S.week = plus(S.week, +v); await load(); }),
     org: (v) => { S.org = v; draw(); },
-    check: (v) => run(async () => { const m = S.data.meetings.find((x) => x.id === +v); await rpc('appr_mark', { p_kind: '회의', p_id: m.id, p_on: !m.checked }); await load(); }),
+    check: (v) => run(async () => { const m = (S.view === 'month' ? S.mon : S.data.meetings).find((x) => x.id === +v); await rpc('appr_mark', { p_kind: '회의', p_id: m.id, p_on: !m.checked }); await load(); }),
     notice: (v) => run(async () => { const n = S.data.notices.find((x) => x.id === +v), was = S.tab === 'notice' && S.open === n.id; if (S.tab !== 'notice') S.org = 'ALL'; S.tab = 'notice'; S.open = was ? null : n.id; if (!n.read) { await rpc('appr_mark', { p_kind: '공지', p_id: n.id }); n.read = true; } }),
     removeM: (v) => { if (confirm('이 일정을 내릴지?')) run(async () => { await rpc('appr_remove', { p_kind: '회의', p_id: +v }); await load(); S.msg = '일정을 내림'; }); },
     removeN: (v) => { if (confirm('이 공지를 내릴지?')) run(async () => { await rpc('appr_remove', { p_kind: '공지', p_id: +v }); await load(); S.msg = '공지를 내림'; }); },
     kind: (v) => { const co = S.form.co; S.kind = v; S.form = {}; S.msg = ''; if (!['회의', '공지'].includes(v)) { S.form.co = S.data.me.companies.includes(co) ? co : S.data.me.companies[0]; if (S.form.co !== co) prefill(S.form.co); } draw(); },
     co: (v) => { if (['회의', '공지'].includes(S.kind)) S.form.co = v; else prefill(v); draw(); },
+    compose: (v) => { S.compose = true; S.kind = v; S.form = {}; S.msg = ''; draw(); },
+    view: (v) => run(async () => { S.view = v; S.pick = null; await load(); }),
+    pick: (v) => { S.pick = S.pick === v ? null : v; S.msg = ''; draw(); },
+    mmove: (v) => run(async () => { const d = day(S.month + '-01'); d.setUTCMonth(d.getUTCMonth() + +v); S.month = iso(d).slice(0, 7); S.pick = null; await load(); }),
     lineAdd: () => { S.line.push(''); draw(); },
     lineDrop: (v) => { S.line.splice(+v, 1); draw(); },
     submit: () => run(submit),
@@ -260,6 +290,6 @@
     run(async () => { await login(id, pw); S.tab = 'home'; await load(); });
   });
   // 다른 기기에서 처리한 내용을 다시 불러옴. 작성 중일 때는 그대로 둠
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && session && S.data && !S.busy && !['write', 'set'].includes(S.tab) && !S.reject && !document.querySelector('.view')) run(async () => { await load(); if (S.doc) S.doc = await rpc('appr_doc', { p_id: S.doc.id }); }); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && session && S.data && !S.busy && !['write', 'set'].includes(S.tab) && !S.reject && !S.compose && !document.querySelector('.view')) run(async () => { await load(); if (S.doc) S.doc = await rpc('appr_doc', { p_id: S.doc.id }); }); });
   if (session) run(load); else draw();
 })();
